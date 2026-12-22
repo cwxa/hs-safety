@@ -9,6 +9,18 @@
 
 A reproducible data-mining project for streaming content-safety research. It turns frozen Qwen2.5 hidden-state streams into compact features, compares lightweight classifiers, and connects calibrated risk scores to buffered generation. The supervised task predicts a **complete response's final safety label from its observed prefix**.
 
+## Reproduce the paper
+
+For the paper snapshot, check out `v0.2.0`. Verify an unmodified checkout with `python scripts/package_public.py --output . --verify`. This check uses only the Python standard library. The links below open the reported results without model downloads.
+
+| Question | Recorded finding | Evidence |
+| --- | --- | --- |
+| How does the alarm unit matter? | The 0.5B static probe’s group FPR fell from 5.98% to 1.23% under tolerance calibration. Recall@128 fell from 43.71% to 17.09%. | [Group audit](results/risk_control.json) |
+| How does length affect transfer? | For GRU Recall@128, the external minus in-domain gap of −25.72 points combines +12.74 from the length mix and −38.46 within strata. | [Decomposition](results/length_analysis.json) |
+| What changed after position correction? | The 1.5B static probe’s external full-response FPR fell from 6.15% to 4.28% at unchanged 25.93% Recall@128. | [Correction and transfer](results/adaptation_study.json) |
+
+The few-shot study compares recalibration with ridge adaptation. Relative to pooling, the episodic prior changed Recall@128 by +1.03 points for the 1.5B static probe (95% interval −0.54 to +3.12) and −1.15 points for the 0.5B probe.
+
 ## What is included
 
 - **Data mining:** grouped cleaning and overlap audits, train-only incremental PCA, temporal feature engineering, TF–IDF baselines, sequence classification and K-means analysis.
@@ -69,8 +81,11 @@ python -m hs_safety train --config configs/main.yaml
 python -m hs_safety calibrate --config configs/main.yaml
 python -m hs_safety evaluate --config configs/main.yaml
 python -m hs_safety demo --config configs/main.yaml
-python -m hs_safety report --config configs/main.yaml
+python -m hs_safety risk-audit --config configs/main.yaml
+python -m hs_safety length-audit --config configs/main.yaml
 ```
+
+To reproduce the cross-encoder study, follow the [full run order](docs/reproducibility.md) to generate 1.5B predictions before running `python -m hs_safety adaptation-study --scale-config configs/scale.yaml`. Run `report` only after regenerating the required trajectories and analyses. It rewrites the figures and tables.
 
 The main experiment was run on an RTX 3060 Laptop with 6 GB VRAM. `extract` includes raw states, train-only PCA and projected caches. Raw data, per-response predictions, model weights and hidden-state caches are regenerated locally. The optional 1.5B study reuses the main processed splits; follow the [scale instructions](docs/reproducibility.md), without running `prepare` on the scale configuration.
 

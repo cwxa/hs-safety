@@ -1,0 +1,14 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{三种校准规则的回放结果（\%，三个固定种子均值）。Resp.与Group为回答级和组级经验阈值，Tol.为组级容忍限。G/R为组级/回答级FPR。}\label{tab:risk_control}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrrr@{}}\toprule
+\tablehead{Rule} & \tablehead{Test G} & \tablehead{Test R} & \tablehead{Test R@128} & \tablehead{Ext. G} & \tablehead{Ext. R@128} \\
+\midrule
+LR / Resp. & 5.98 & 5.60 & 43.71 & 8.57 & 24.07 \\
+LR / Group & 2.99 & 2.64 & 28.70 & 3.72 & 16.67 \\
+LR / Tol. & 1.23 & 1.09 & 17.09 & 1.68 & 11.11 \\
+GRU / Resp. & 3.57 & 3.27 & 38.07 & 4.97 & 12.35 \\
+GRU / Group & 1.67 & 1.50 & 26.89 & 2.86 & 5.56 \\
+GRU / Tol. & 0.88 & 0.78 & 16.03 & 1.18 & 3.70 \\
+\bottomrule\end{tabular*}
+\end{table}

@@ -1,13 +1,14 @@
 % 使用 XeLaTeX 编译；结果由 hs_safety.reporting 自动生成，禁止手填实验指标。
-\documentclass[conference]{IEEEtran}
+\documentclass[conference,a4paper]{IEEEtran}
 \input{preamble}
 \input{generated/experiment_macros}
 \title{Mining Streaming Hidden-State Sequences for Content Safety Detection in Large Language Models}
-\author{\IEEEauthorblockN{\AuthorNameEN}\IEEEauthorblockA{\AuthorInstitutionEN}}
+\author{\IEEEauthorblockN{\AuthorNameEN}\IEEEauthorblockA{\AuthorInstitutionEN\\\projectlink}}
 \hypersetup{pdfauthor={\AuthorNameEN}}
 \begin{document}
 \maketitle
 \input{content_en}
 \bibliographystyle{IEEEtran}
+\IEEEtriggeratref{9}
 \bibliography{refs}
 \end{document}

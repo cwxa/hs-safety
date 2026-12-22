@@ -1,26 +1,26 @@
 [
   {
     "step": 1,
-    "description": "Prompt-group partitions: train / dev / calib. / test"
+    "description": "Prompt groups: Train / dev / calibration / test"
   },
   {
     "step": 2,
-    "description": "Frozen causal LM: response states, 4 layers"
+    "description": "Frozen causal LM: Hidden states from four layers"
   },
   {
     "step": 3,
-    "description": "Train-only PCA: states + causal differences"
+    "description": "Train-only PCA: States and causal differences"
   },
   {
     "step": 4,
-    "description": "GRU / matched baselines: final-response risk scores"
+    "description": "Risk scoring: GRU and matched baselines"
   },
   {
     "step": 5,
-    "description": "Calibration maxima: empirical seq.-FPR threshold"
+    "description": "Calibration: Threshold on sequence maxima"
   },
   {
     "step": 6,
-    "description": "Held-out replay: R@128 / FPR / uncertainty"
+    "description": "Held-out replay: R@128, FPR and uncertainty"
   }
 ]

@@ -23,3 +23,9 @@
 
 详细指标、分组置信区间和误差分层见 `metrics.json`；逐回答轨迹见 `predictions/`。
 英文主稿和逐节中文对照见 `papers/paper_en.pdf` 与 `papers/paper_zh.pdf`。
+
+组级经验校准与有限样本容忍限的对照见 [风险审计](risk_control.json)。
+
+长度分布、等预算告警和迁移差异分解见 [回答长度分析](length_analysis.json)。
+
+位置校正与跨骨干少样本适配见 [适配实验](adaptation_study.json)。

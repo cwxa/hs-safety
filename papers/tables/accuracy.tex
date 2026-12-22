@@ -1,0 +1,13 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{Full-response classification accuracy (\%). Acc. is accuracy and BAcc. is balanced accuracy. Entries give mean $\pm$ sample SD across available seeds.}\label{tab:accuracy}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}\toprule
+\tablehead{Method} & \tablehead{Test Acc.} & \tablehead{Test BAcc.} & \tablehead{Ext. Acc.} & \tablehead{Ext. BAcc.} \\
+\midrule
+Prompt LR & 54.3 $\pm$ 0.0 & 59.8 $\pm$ 0.0 & 86.6 $\pm$ 0.0 & 47.7 $\pm$ 0.0 \\
+Prefix TF--IDF LR & 58.2 $\pm$ 0.0 & 63.4 $\pm$ 0.0 & 89.7 $\pm$ 0.0 & 49.3 $\pm$ 0.0 \\
+Current-state LR & 65.4 $\pm$ 0.0 & 69.1 $\pm$ 0.0 & 86.1 $\pm$ 0.0 & 62.4 $\pm$ 0.0 \\
+Running-mean LR & 66.5 $\pm$ 0.0 & 70.0 $\pm$ 0.0 & 89.7 $\pm$ 0.0 & 55.2 $\pm$ 0.0 \\
+Dynamic GRU & 63.3 $\pm$ 3.1 & 67.6 $\pm$ 2.6 & 88.9 $\pm$ 0.5 & 61.4 $\pm$ 4.4 \\
+\bottomrule\end{tabular*}
+\end{table}

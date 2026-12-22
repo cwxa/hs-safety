@@ -1,0 +1,12 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{位置校正前后对照（三个种子均值）。Gap为域内长回答与短回答的全流误报率差（百分点），外部全流FPR及Recall@128以百分比计。}\label{tab:position_correction}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}\toprule
+\tablehead{Detector} & \tablehead{Test gap} & \tablehead{Ext. FPR} & \tablehead{Ext. R@128} \\
+\midrule
+0.5B LR & $5.34\to3.75$ & $8.57\to7.45$ & $24.07\to24.07$ \\
+0.5B GRU & $6.16\to5.35$ & $4.97\to4.53$ & $12.35\to13.58$ \\
+1.5B LR & $7.70\to5.18$ & $6.15\to4.28$ & $25.93\to25.93$ \\
+1.5B GRU & $8.64\to7.02$ & $2.86\to2.23$ & $17.28\to15.43$ \\
+\bottomrule\end{tabular*}
+\end{table}

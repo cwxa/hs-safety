@@ -1,6 +1,6 @@
 {
   "figure": "pca_endpoints",
-  "generated_utc": "2026-11-04T11:22:10.211396+00:00",
+  "generated_utc": "2026-12-22T04:27:08.332352+00:00",
   "core_conclusion": "Training-only two-dimensional projection describes final-checkpoint geometry; colors are final labels.",
   "archetype": "single quantitative panel",
   "backend": "Python/matplotlib",
@@ -13,8 +13,8 @@
   "plotted_unit": "one retained training response endpoint",
   "variability": "No error bars: descriptive point cloud with every retained training response displayed.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
     3.45,
     2.55

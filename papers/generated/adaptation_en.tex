@@ -1,0 +1,5 @@
+\paragraph{Position correction}Table~\ref{tab:position_correction} shows narrower in-domain long--short FPR gaps and lower external full-stream FPR for all four configurations. The 1.5B static probe's external FPR changes by -1.86 points (paired group 95\% interval $[-3.10,-0.75]$), with Recall@128 of 25.93\% and 25.93\% before and after correction, respectively.
+
+\paragraph{Few-shot cross-encoder adaptation}Table~\ref{tab:fewshot_transfer} shows that resetting the threshold on safe target answers alone raised both recall and FPR in all four configurations. To isolate the choice of prior, we kept the support and calibration examples fixed across the three ridge fits. On the 1.5B static probe, AUROC@128 moves from 0.807 for the frozen scores to 0.824 for the episodic head. Relative to pooling, the episodic prior changes Recall@128 by +1.03 points for the 1.5B static probe (95\% interval $[-0.54,+3.12]$) and by -1.15 points for the 0.5B probe.
+\input{tables/position_correction}
+\input{tables/fewshot_transfer}

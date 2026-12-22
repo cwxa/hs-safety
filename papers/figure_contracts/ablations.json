@@ -1,6 +1,6 @@
 {
   "figure": "ablations",
-  "generated_utc": "2026-11-04T11:22:06.451592+00:00",
+  "generated_utc": "2026-12-22T04:27:04.649529+00:00",
   "core_conclusion": "Feature, temporal and stride ablations under the same response-level evaluation rule.",
   "archetype": "single quantitative panel",
   "backend": "Python/matplotlib",
@@ -13,10 +13,10 @@
   "plotted_unit": "as specified in source rows; responses are not independent repeats",
   "variability": "Mean +/- one sample SD across completed seeds; single-seed SD is omitted.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
-    3.4,
+    2.65,
     2.3
   ],
   "alignment": "NOT APPLICABLE: one plot-area axes",

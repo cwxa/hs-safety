@@ -1,0 +1,7 @@
+Median safe and unsafe answer lengths are 58 and 72 tokens in-domain and 156 and 352 tokens externally. Ranking by complete answer length gives AUROC 0.582 and 0.750, respectively. Across the 97 in-domain prompts with both labels, unsafe answers are longer than their safe counterparts in 55.9\% of within-prompt comparisons on average, with half credit for ties.
+
+By token 128, 91.1\% of in-domain answers and 36.4\% of external answers have ended. With all in-domain unsafe responses in the denominator, pre-completion recall within 128 tokens is 42.8\% for the static probe and 35.1\% for GRU. Table~\ref{tab:length_strata} shows why the observation window matters. For external safe answers over 128 tokens, the static probe's FPR goes from 6.42\% by token 128 to 12.23\% over the full stream, and GRU goes from 2.45\% to 7.95\%. These additional alarms reversed the ordering of the two datasets by FPR.
+
+The external minus in-domain difference in GRU Recall@128 was -25.72 percentage points (Table~\ref{tab:length_gap}). The composition term was +12.74 points and the within-stratum term was -38.46 points (95\% prompt-group bootstrap interval $[-45.3,-29.4]$). Long answers accounted for a larger share of unsafe responses externally. In both datasets the GRU detected a larger fraction of long answers by token 128, so the external length mix offset part of the loss within strata.
+\input{tables/length_strata}
+\input{tables/length_gap}

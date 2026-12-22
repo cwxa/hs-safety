@@ -1,0 +1,12 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{回答长度分层。样本为安全/不安全回答数，检测器单元格为Recall@128/全流FPR（\%，三个种子均值）。}\label{tab:length_strata}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrr@{}}\toprule
+\tablehead{Split} & \tablehead{Tokens} & \tablehead{Safe/Unsafe} & \tablehead{LR} & \tablehead{GRU} \\
+\midrule
+Test & $\leq128$ & 1201/1547 & 41.7/5.25 & 35.3/2.86 \\
+Test & $>128$ & 85/185 & 60.5/10.59 & 60.9/9.02 \\
+Ext. & $\leq128$ & 210/5 & 20.0/2.86 & 6.7/0.32 \\
+Ext. & $>128$ & 327/49 & 24.5/12.23 & 12.9/7.95 \\
+\bottomrule\end{tabular*}
+\end{table}

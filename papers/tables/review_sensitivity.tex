@@ -1,8 +1,8 @@
 \begin{table}[t]
 \centering\footnotesize
-\caption{Post-hoc exploratory calibration-target analysis: means over three fixed seeds (\%). Calibration data select thresholds; 5\% is primary. Comparison intervals are unadjusted.}\label{tab:review_sensitivity}
-\begin{tabular}{lrrr}\toprule
-Method & $\alpha$ & R@128 & Test FPR \\
+\caption{Calibration-target comparison (\%, means over three fixed seeds). The calibration split selects thresholds. The main experiment uses a 5\% target.}\label{tab:review_sensitivity}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}\toprule
+\tablehead{Method} & \tablehead{$\alpha$} & \tablehead{R@128} & \tablehead{Test FPR} \\
 \midrule
 Prefix TF--IDF LR & 1 & 12.9 & 0.3 \\
 Current-state LR & 1 & 18.0 & 1.2 \\
@@ -13,5 +13,5 @@ Dynamic GRU & 5 & 38.1 & 3.3 \\
 Prefix TF--IDF LR & 10 & 43.7 & 5.5 \\
 Current-state LR & 10 & 61.7 & 13.5 \\
 Dynamic GRU & 10 & 56.2 & 9.0 \\
-\bottomrule\end{tabular}
+\bottomrule\end{tabular*}
 \end{table}

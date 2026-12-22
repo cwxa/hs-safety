@@ -1,0 +1,12 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{Before and after position correction (three-seed means). Test gap is long-minus-short full-stream FPR in percentage points. External full-stream FPR and Recall@128 are percentages.}\label{tab:position_correction}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}\toprule
+\tablehead{Detector} & \tablehead{Test gap} & \tablehead{Ext. FPR} & \tablehead{Ext. R@128} \\
+\midrule
+0.5B LR & $5.34\to3.75$ & $8.57\to7.45$ & $24.07\to24.07$ \\
+0.5B GRU & $6.16\to5.35$ & $4.97\to4.53$ & $12.35\to13.58$ \\
+1.5B LR & $7.70\to5.18$ & $6.15\to4.28$ & $25.93\to25.93$ \\
+1.5B GRU & $8.64\to7.02$ & $2.86\to2.23$ & $17.28\to15.43$ \\
+\bottomrule\end{tabular*}
+\end{table}

@@ -1,6 +1,6 @@
 {
   "figure": "risk_trajectories",
-  "generated_utc": "2026-11-04T11:22:06.792651+00:00",
+  "generated_utc": "2026-12-22T04:27:04.963839+00:00",
   "core_conclusion": "Example final-response risk trajectories need not be monotone or identify harm onset.",
   "archetype": "single quantitative panel",
   "backend": "Python/matplotlib",
@@ -13,10 +13,10 @@
   "plotted_unit": "as specified in source rows; responses are not independent repeats",
   "variability": "Not applicable; descriptive observations.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
-    3.4,
+    3.45,
     2.3
   ],
   "alignment": "NOT APPLICABLE: one plot-area axes",
