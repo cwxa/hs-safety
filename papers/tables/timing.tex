@@ -1,8 +1,8 @@
 \begin{table}[t]
 \centering\footnotesize
 \caption{Measured fit time and detector-only latency, averaged across seeds. Head timing excludes backbone, tokenization, PCA and dynamic-feature construction.}\label{tab:timing}
-\begin{tabular}{lrrr}\toprule
-Method & Fit (s) & p50 (ms) & p95 (ms) \\
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}\toprule
+\tablehead{Method} & \tablehead{Fit (s)} & \tablehead{p50 (ms)} & \tablehead{p95 (ms)} \\
 \midrule
 Prompt LR & 5.44 & -- & -- \\
 Prefix TF--IDF LR & 29.34 & -- & -- \\
@@ -14,5 +14,5 @@ GRU, last layer & 42.33 & 0.20 & 0.28 \\
 Dynamic MLP & 31.21 & 0.14 & 0.16 \\
 GRU, stride 4 & 47.50 & 0.21 & 0.27 \\
 GRU, stride 16 & 24.60 & 0.21 & 0.30 \\
-\bottomrule\end{tabular}
+\bottomrule\end{tabular*}
 \end{table}

@@ -1,6 +1,6 @@
 {
   "figure": "external_retention",
-  "generated_utc": "2026-11-04T11:22:05.094185+00:00",
+  "generated_utc": "2026-12-22T04:27:03.463961+00:00",
   "core_conclusion": "Eligibility filters retain different fractions of safe and unsafe external responses.",
   "archetype": "single quantitative panel",
   "backend": "Python/matplotlib",
@@ -13,11 +13,11 @@
   "plotted_unit": "external response; exact descriptive counts",
   "variability": "Not applicable; descriptive observations.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
-    3.45,
-    2.35
+    3.05,
+    1.38
   ],
   "alignment": "NOT APPLICABLE: one plot-area axes",
   "final_pdf_QA": "Parent workflow audits final exported PDF",

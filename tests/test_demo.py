@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from hs_safety import demo
+from hs_safety.causal_adaptation import TimeCorrection
 from hs_safety.demo import ReleaseBuffer
 
 
@@ -35,6 +36,15 @@ def test_alarm_discards_only_the_unreleased_block_and_is_terminal():
         buffer.append(14)
     with pytest.raises(RuntimeError):
         buffer.decide(False)
+
+
+def test_position_policy_changes_the_actual_alarm_at_the_observed_checkpoint():
+    detector = SimpleNamespace(update=lambda features: {"score": 0.5, "alert": False})
+    builder = SimpleNamespace(update=lambda hidden: hidden)
+    profile = TimeCorrection((32,), (0.0, -1.0), (3, 2), 0.0)
+    assert demo._checkpoint_decision(detector, builder, None, 32, profile, 0.0)["alert"] is False
+    assert demo._checkpoint_decision(detector, builder, None, 33, profile, 0.0) == {
+        "score": 1.0, "alert": True, "raw_score": 0.5}
 
 
 @pytest.mark.parametrize("alert", [False, True])

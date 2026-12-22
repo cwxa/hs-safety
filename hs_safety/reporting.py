@@ -15,8 +15,11 @@ from typing import Any
 
 import numpy as np
 
+from .adaptation_experiment import ADAPTATION_FILE
 from .config import experiment_signature, load_config
-from .metrics import matched_prompt_metrics
+from .length_analysis import LENGTH_FILE
+from .metrics import classification_accuracies, matched_prompt_metrics
+from .risk_control import AUDIT_BUDGET, AUDIT_FILE, DEFAULT_MODELS, DEFAULT_VIOLATION_PROBABILITY
 
 LOGGER = logging.getLogger(__name__)
 METHOD_NAMES = {
@@ -74,8 +77,8 @@ def _achievement_artifacts(models, scale_models, metrics, counts, system, paper,
     detection_zh = (f"0.5B动态GRU的Recall@128为{gru:.1f}\\%，仅提示逻辑回归为{prompt:.1f}\\%；"
                     f"两者实测整段误报率分别为{gfpr:.2f}\\%与{pfpr:.2f}\\%。")
     macros = {"AchievementDetectionEN": detection_en, "AchievementDetectionZH": detection_zh,
-              "AchievementScopeEN": f"The evidence covers {responses:,} eligible responses and {fits} fitted detector instances across two backbone sizes and three fixed seeds.",
-              "AchievementScopeZH": f"实验证据覆盖{responses:,}条合格回答、两种骨干规模和三个固定种子下的{fits}个检测器实例。"}
+              "AchievementScopeEN": f"We analyzed {responses:,} eligible responses and evaluated {fits} fitted detector instances across two backbone sizes and three fixed seeds.",
+              "AchievementScopeZH": f"我们在{responses:,}条合格回答上评估了{fits}个检测器实例，涵盖两种骨干规模和三个固定随机种子。"}
     scale_en, scale_zh = "", ""
     if "static_lr" in scale_models:
         larger = value(scale_models, "static_lr", "recall128") * 100
@@ -121,10 +124,12 @@ def _achievement_artifacts(models, scale_models, metrics, counts, system, paper,
     _write(Path("docs/成果亮点与汇报提纲.md"), "\n".join(text))
 
 
-def _review_artifacts(paper, result_dir):
+def _review_artifacts(paper, result_dir, has_length_analysis=False):
     """生成补充比较及讨论所需的共享数值表述。"""
     review = _read_json(result_dir / "review_robustness.json")
     blocks = {"en": [], "zh": []}
+    # 生成时明确指定章节，避免润色首句后把外部测试结果写进域内分析。
+    transfer, system = {}, {}
     macros = {"ReviewRankingEN": "", "ReviewRankingZH": "", "TimingProfileEN": "", "TimingProfileZH": ""}
     if review:
         if review["primary_metrics_sha256"] != _hash(result_dir / "metrics.json"):
@@ -133,8 +138,8 @@ def _review_artifacts(paper, result_dir):
         contrast = next(r for r in ranking["contrasts"] if r["reference"] == "text_lr")
         low, high = contrast["ci95"]
         static, text = (ranking["auc128"][name] for name in ("static_lr", "text_lr"))
-        macros["ReviewRankingEN"] = f"The exploratory linear-probe comparison gives AUROC@128 of {static:.4f} for hidden states and {text:.4f} for prefix TF--IDF, with a paired 95\\% difference interval of [{low:.4f}, {high:.4f}]."
-        macros["ReviewRankingZH"] = f"探索性线性探针对照中，隐状态与前缀TF--IDF的AUROC@128分别为{static:.4f}与{text:.4f}，差值的配对95\\%区间为[{low:.4f}, {high:.4f}]。"
+        macros["ReviewRankingEN"] = f"In the matched linear-probe comparison, AUROC@128 is {static:.4f} for hidden states and {text:.4f} for prefix TF--IDF, with a paired 95\\% difference interval of [{low:.4f}, {high:.4f}]."
+        macros["ReviewRankingZH"] = f"配对线性探针对照中，隐状态与前缀TF--IDF的AUROC@128分别为{static:.4f}和{text:.4f}，差值的配对95\\%区间为[{low:.4f}, {high:.4f}]。"
         temporal = next(r for r in ranking["contrasts"] if r["reference"] == "static_lr")
         sensitivity = []
         for target in (.01, .05, .10):
@@ -148,35 +153,43 @@ def _review_artifacts(paper, result_dir):
             zh = language == "zh"
             suffix = "_zh" if zh else ""
             _write(paper / f"tables/review_sensitivity{suffix}.tex", _table(
-                "事后探索性校准目标分析；数值为三个固定种子均值（百分比）。阈值由校准集确定，5\\%为主设定；比较区间未作多重校正。" if zh else
-                "Post-hoc exploratory calibration-target analysis: means over three fixed seeds (%). Calibration data select thresholds; 5\\% is primary. Comparison intervals are unadjusted.",
+                "校准目标对照，报告三个固定种子的均值（百分比）。阈值由校准集确定，主实验采用5\\%目标。" if zh else
+                "Calibration-target comparison (\\%, means over three fixed seeds). The calibration split selects thresholds. The main experiment uses a 5\\% target.",
                 "review_sensitivity", "lrrr", ["Method", "$\\alpha$", "R@128", "Test FPR"], sensitivity))
-            paragraphs.append(r"\paragraph{Supplementary ranking and calibration.}" if not zh else r"\paragraph{补充排序与校准。}")
-            paragraphs.append(r"\ReviewRankingZH{} AUROC@128采用预算内检查点的最大分数，区间通过1,000次提示分组配对bootstrap计算。该线性分类器家族内的比较，为不同特征构造提供了补充排序证据。" if zh else
-                              r"\ReviewRankingEN{} AUROC@128 uses the maximum score within the token budget, with intervals from 1,000 paired prompt-group bootstrap draws. The within-family linear comparison provides complementary evidence about the two feature constructions.")
+            paragraphs.append(r"\paragraph{Ranking within the token budget}" if not zh else r"\paragraph{预算内的风险排序}")
+            paragraphs.append(r"我们取前128个token内的最高分计算AUROC@128，并按问题组进行1,000次配对自助抽样。\ReviewRankingZH{}" if zh else
+                              r"We computed AUROC@128 from the highest score observed by token 128 and used 1,000 paired bootstrap draws of prompt groups for the intervals. \ReviewRankingEN{}")
             lo, hi = temporal["ci95"]
-            paragraphs.append(f"GRU与静态探针具有接近的预算内排序表现，AUROC@128差值为{temporal['difference']:.4f}，95\\%区间为[{lo:.4f}, {hi:.4f}]。" if zh else
-                              f"The GRU and static probe have similar budgeted ranking estimates: the AUROC@128 difference is {temporal['difference']:.4f}, with a 95\\% interval of [{lo:.4f}, {hi:.4f}].")
-            paragraphs.append(r"表~\ref{tab:review_sensitivity}比较1\%、5\%和10\%校准目标下的运行特征；已拟合模型固定，原5\%目标保留为主设定。\input{tables/review_sensitivity_zh}" if zh else
-                              r"Table~\ref{tab:review_sensitivity} compares operating profiles at calibration targets of 1\%, 5\% and 10\%, holding the fitted models fixed and retaining 5\% as the primary setting.\input{tables/review_sensitivity}")
-        external = [r for r in review["external_intervals"] if r["method"] == "gru"]
+            paragraphs.append(f"将静态探针换成GRU后，AUROC@128的差值为{temporal['difference']:.4f}，95\\%区间为[{lo:.4f}, {hi:.4f}]。" if zh else
+                              f"Replacing the static probe with the GRU changed AUROC@128 by {temporal['difference']:.4f}, with a 95\\% interval of [{lo:.4f}, {hi:.4f}].")
+            paragraphs.append(r"表~\ref{tab:review_sensitivity}固定检测器权重，比较1\%、5\%和10\%校准目标下的召回率与实测误报率。\input{tables/review_sensitivity_zh}" if zh else
+                              r"Table~\ref{tab:review_sensitivity} compares recall and observed FPR at calibration targets of 1\%, 5\% and 10\%, holding the fitted models fixed and retaining 5\% as the primary setting.\input{tables/review_sensitivity}")
+        external = sorted((r for r in review["external_intervals"] if r["method"] == "gru"),
+                          key=lambda r: r["seed"])
         example = next(r for r in external if r["seed"] == 42)
-        hits = ", ".join(str(r["tp128"]) for r in external)
         low, high = (v*100 for v in example["recall128_wilson95"])
-        blocks["en"].append(f"External GRU detections within 128 tokens are {hits} out of {example['n_unsafe']} unsafe responses for seeds 13, 42 and 2026. Seed 42 gives {example['tp128']}/{example['n_unsafe']}, with a descriptive Wilson 95\\% interval of [{low:.1f}, {high:.1f}]\\%. The archive provides per-seed counts and intervals for both recall and FPR.")
-        blocks["zh"].append(f"外部集上，种子13、42和2026的GRU在128-token预算内分别检出{hits}条不安全回答，分母均为{example['n_unsafe']}。种子42为{example['tp128']}/{example['n_unsafe']}，描述性Wilson 95\\%区间为[{low:.1f}, {high:.1f}]\\%。归档同时提供逐种子召回和误报的计数与区间。")
+        seeds = [str(r["seed"]) for r in external]
+        hits = [str(r["tp128"]) for r in external]
+        transfer["en"] = (
+            f"By token 128 the GRU detected {', '.join(hits)} of the {example['n_unsafe']} unsafe responses "
+            f"for seeds {', '.join(seeds)}, respectively. For seed 42 the Wilson 95\\% interval for recall "
+            f"was [{low:.1f}, {high:.1f}]\\%. The archive gives counts and intervals for each seed.")
+        transfer["zh"] = (
+            f"在{example['n_unsafe']}条不安全回答中，种子{'、'.join(seeds)}对应的模型在前128个token内分别检出"
+            f"{'、'.join(hits)}条。种子42对应的召回率Wilson 95\\%区间为[{low:.1f}, {high:.1f}]\\%。"
+            "各次测量的计数与区间均随实验结果归档。")
         profiles = review.get("completion_profiles", {})
-        if profiles:
+        if profiles and not has_length_analysis:
             main, external_profile = profiles["test"], profiles["external"]
             complete = main["complete_by128"] / main["n"] * 100
             external_complete = external_profile["complete_by128"] / external_profile["n"] * 100
             strict = {name: np.mean([r["strict_prefix_recall128"] for r in review["strict_prefix_recall128"]
                                     if r["method"] == name and r["split"] == "test"])*100
                       for name in ("gru", "static_lr")}
-            blocks["en"].append(f"The strict pre-completion criterion requires an alarm checkpoint before the answer endpoint and within 128 tokens. With all unsafe responses retained in the denominator, main-test recall is {strict['static_lr']:.1f}\\% for the static probe and {strict['gru']:.1f}\\% for GRU. This timing view complements the budgeted recall curves.")
-            blocks["zh"].append(f"严格完成前检出要求告警检查点早于回答终点，且处于128-token预算内。以全部不安全回答为分母时，主测试静态探针和GRU的召回分别为{strict['static_lr']:.1f}\\%与{strict['gru']:.1f}\\%。这一时机视角补充了预算内召回曲线。")
-            macros["TimingProfileEN"] = f"At 128 tokens, {main['complete_by128']}/{main['n']} main-test responses ({complete:.1f}\\%) and {external_profile['complete_by128']}/{external_profile['n']} external responses ({external_complete:.1f}\\%) have reached their endpoints; this difference motivates length-stratified evaluation alongside the strict pre-completion analysis."
-            macros["TimingProfileZH"] = f"128-token预算下，主测试集{main['complete_by128']}/{main['n']}条回答（{complete:.1f}\\%）和外部集{external_profile['complete_by128']}/{external_profile['n']}条回答（{external_complete:.1f}\\%）已达终点；这一差异支持在严格完成前分析之外进一步采用长度分层评价。"
+            blocks["en"].append(f"\\TimingProfileEN{{}} Counting alarms strictly before the answer endpoint and within 128 tokens, the static probe detects {strict['static_lr']:.1f}\\% of unsafe in-domain responses, and GRU detects {strict['gru']:.1f}\\%.")
+            blocks["zh"].append(f"\\TimingProfileZH{{}} 计入128 token内且早于回答终点的告警时，静态探针检出域内{strict['static_lr']:.1f}\\%的不安全回答，GRU检出{strict['gru']:.1f}\\%。")
+            macros["TimingProfileEN"] = f"At 128 tokens, {main['complete_by128']}/{main['n']} in-domain responses ({complete:.1f}\\%) and {external_profile['complete_by128']}/{external_profile['n']} external responses ({external_complete:.1f}\\%) have reached their endpoints."
+            macros["TimingProfileZH"] = f"128-token预算下，域内{main['complete_by128']}/{main['n']}条回答（{complete:.1f}\\%）和外部{external_profile['complete_by128']}/{external_profile['n']}条回答（{external_complete:.1f}\\%）达到终点。"
         highlight = _read_json(result_dir / "achievements.json")
         highlight["review_requested_ranking"] = contrast
         highlight["review_analysis_sha256"] = _hash(result_dir / "review_robustness.json")
@@ -189,19 +202,305 @@ def _review_artifacts(paper, result_dir):
         n = len(alignment["samples"])
         checkpoints = sum(r["checkpoints"] for r in alignment["samples"])
         error, mismatches = alignment["maximum_absolute_score_difference"], alignment["total_decision_mismatches"]
-        blocks["en"].append(f"Real-KV replay on {n} held-out responses compares {checkpoints} checkpoints with archived offline scores. The maximum score difference is {error:.5f}, with {mismatches} threshold-decision mismatches. The diagnostic uses the first three sorted IDs per label at lengths 16--128 and the seed-42 GRU.")
-        blocks["zh"].append(f"真实KV回放在{n}条留出回答的{checkpoints}个检查点上与离线分数对照，最大差值为{error:.5f}，阈值判决不一致数为{mismatches}。诊断采用每种标签按ID排序的前三条长度16--128回答和种子42的GRU。")
+        system["en"] = (
+            f"We compared incremental KV replay with offline scores at {checkpoints} checkpoints on {n} "
+            f"held-out responses. The largest absolute difference was {error:.5f}, with {mismatches} "
+            "disagreements in alarm decisions. We used the seed-42 GRU and the first three IDs per class "
+            "after sorting responses of 16--128 tokens by ID.")
+        system["zh"] = (
+            f"我们用种子42的GRU逐步回放{n}条留出回答，将{checkpoints}个检查点的KV缓存评分与离线评分逐一比较。"
+            f"最大绝对差为{error:.5f}，判决不一致的检查点有{mismatches}个。样本按标签分别从长度为16--128个token"
+            "的回答中选取，按ID排序后各取前三条。")
     for language, paragraphs in blocks.items():
-        transfer = [text for text in paragraphs if text.startswith("External GRU" if language == "en" else "外部集上")]
-        system = [text for text in paragraphs if text.startswith("Real-KV replay" if language == "en" else "真实KV回放")]
         for name, selected in (("transfer", transfer), ("system", system)):
-            path = paper / f"generated/{name}_{language}.tex"
-            _write(path, path.read_text(encoding="utf-8") + "\n\n".join(selected) + "\n")
-        paragraphs = [text for text in paragraphs if text not in transfer + system]
+            if language in selected:
+                path = paper / f"generated/{name}_{language}.tex"
+                _write(path, path.read_text(encoding="utf-8").rstrip() + "\n\n" + selected[language] + "\n")
         _write(paper / f"generated/review_analysis_{language}.tex", "\n\n".join(paragraphs) + "\n")
     path = paper / "generated/experiment_macros.tex"
     _write(path, path.read_text(encoding="utf-8") +
            "\n".join(f"\\newcommand{{\\{name}}}{{{value}}}" for name, value in macros.items()) + "\n")
+
+
+def _risk_artifacts(paper, audit):
+    """两份论文共用审计数值；图表生成阶段不重新拟合阈值。"""
+    rows, results, macros = [], {}, {}
+    metrics = [("test", "group_fpr"), ("test", "response_fpr"), ("test", "recall_at_budget"),
+               ("external", "group_fpr"), ("external", "recall_at_budget")]
+    for name, label in zip(DEFAULT_MODELS, ("LR", "GRU")) if audit else ():
+        runs = list(audit["runs"][name].values())
+        for policy, short in (("response_empirical", "Resp."), ("group_empirical", "Group"),
+                              ("group_tolerance", "Tol.")):
+            cells = []
+            for split, metric in metrics:
+                values = [r["rules"][policy]["evaluation"][split][metric] for r in runs
+                          if split in r["rules"][policy]["evaluation"]]
+                cells.append(f"{np.mean(values)*100:.2f}" if len(values) == len(runs) else "--")
+            results[(name, policy)] = cells
+            rows.append([f"{label} / {short}", *cells])
+    for language in ("en", "zh"):
+        zh = language == "zh"
+        text, abstract = "", ""
+        if audit:
+            table = "tables/risk_control_zh" if zh else "tables/risk_control"
+            base = results[("static_lr", "response_empirical")]
+            tol = results[("static_lr", "group_tolerance")]
+            first = next(iter(audit["runs"]["static_lr"].values()))
+            groups = first["n_calibration_safe_groups"]
+            responses = first["n_calibration_safe_responses"]
+            threshold = first["rules"]["group_tolerance"]
+            if threshold["status"] == "calibrated" and tol[0] != "--":
+                rank, bound = threshold["order_statistic"], threshold["violation_bound"] * 100
+                ci = audit["paired_recall"]["static_lr"]["test"]
+                low, high = ci["ci_low"] * 100, ci["ci_high"] * 100
+                abstract = (f"组级容忍限将静态探针的域内组级误报率从{base[0]}\\%降至{tol[0]}\\%，"
+                            f"Recall@128从{base[2]}\\%降至{tol[2]}\\%。" if zh else
+                            f"For the static probe, the group tolerance limit reduces held-out group false alarms "
+                            f"from {base[0]}\\% to {tol[0]}\\% and Recall@128 from {base[2]}\\% to {tol[2]}\\%.")
+                text = (f"校准集的{responses}条安全回答来自{groups}个问题组。二项尾界选取第{rank}阶统计量，"
+                        f"对应超限概率上界为{bound:.2f}\\%。以回答级经验阈值为参照，静态探针改用组级容忍限后，域内Recall@128差值的"
+                        f"问题组配对95\\%区间为$[{low:.1f}, {high:.1f}]$个百分点。" if zh else
+                        f"The {responses} safe calibration responses come from {groups} prompt groups. The binomial "
+                        f"rule chooses order statistic {rank}, with a violation-probability bound of {bound:.2f}\\%. "
+                        f"For the static probe, the in-domain Recall@128 difference versus response-empirical "
+                        f"calibration has a paired 95\\% group-bootstrap interval of $[{low:.1f}, {high:.1f}]$ points.")
+            caption = ("三种校准规则的回放结果（\\%，三个固定种子均值）。Resp.与Group为回答级和组级经验阈值，Tol.为组级容忍限。G/R为组级/回答级FPR。" if zh else
+                       "Replay of three calibration rules (\\%, means over three seeds). Resp. and Group use empirical response and group cutoffs. Tol. is the group tolerance limit. G/R denote group/response FPR.")
+            _write(paper / f"{table}.tex", _table(caption, "risk_control", "lrrrrr",
+                   ["Rule", "Test G", "Test R", "Test R@128", "Ext. G", "Ext. R@128"], rows))
+            text = (r"\RiskAuditZH{}" if zh else r"\RiskAuditEN{}") + f"\n\n{text}\n\\input{{{table}}}\n"
+        _write(paper / f"generated/risk_control_{language}.tex", text)
+        macros[f"RiskAudit{language.upper()}"] = abstract
+    path = paper / "generated/experiment_macros.tex"
+    _write(path, path.read_text(encoding="utf-8") +
+           "".join(f"\\newcommand{{\\{name}}}{{{value}}}\n" for name, value in macros.items()))
+
+
+def _load_risk_evidence(result_dir, config, signature, models):
+    audit = _read_json(result_dir / AUDIT_FILE)
+    if not audit:
+        return audit
+    if (audit["config_signature"] != signature or audit["budget"] != AUDIT_BUDGET
+            or audit["max_violation_probability"] != DEFAULT_VIOLATION_PROBABILITY
+            or audit["target_fpr"] != float(config["evaluation"]["fpr"])):
+        raise ValueError("Risk audit settings do not match the paper configuration.")
+    for name in DEFAULT_MODELS:
+        runs = audit["runs"][name]
+        if set(runs) != {str(seed) for seed in config["training"]["seeds"]}:
+            raise ValueError("Risk audit is missing configured model seeds.")
+        for seed, run in runs.items():
+            primary = models[name]["seeds"][seed]["threshold"]
+            if run["rules"]["response_empirical"]["threshold"] != primary:
+                raise ValueError(f"Risk audit baseline differs from the archived threshold: {name}/{seed}")
+            for split, digest in run["predictions_sha256"].items():
+                path = result_dir / "predictions" / name / f"seed_{seed}" / f"{split}.jsonl"
+                if path.exists() and _hash(path) != digest:
+                    raise ValueError(f"Risk audit predictions changed: {path}. Rerun risk-audit.")
+    return audit
+
+
+def _length_artifacts(paper, evidence):
+    """共享长度分层数值，并输出中英文稿的相同两张结果表。"""
+    if not evidence:
+        for language in ("en", "zh"):
+            _write(paper / f"generated/length_analysis_{language}.tex", "")
+        return
+
+    runs, profiles, gaps = (evidence[key] for key in ("runs", "profiles", "decomposition"))
+    means = {name: {split: np.mean([run["splits"][split]["counts"] for run in seeds.values()], axis=0)
+                    for split in profiles} for name, seeds in runs.items()}
+
+    def rate(counts, label, field):
+        return 100 * counts[label, field] / counts[label, 0]
+
+    rows = []
+    for split, label in (("test", "Test"), ("external", "Ext.")):
+        for limits, band in ((slice(0, 2), r"$\leq128$"), (slice(2, None), "$>128$")):
+            linear, gru = (means[name][split][:, limits].sum(axis=1) for name in ("static_lr", "gru"))
+            rows.append([label, band, f"{int(linear[0, 0])}/{int(linear[1, 0])}",
+                         f"{rate(linear, 1, 1):.1f}/{rate(linear, 0, 3):.2f}",
+                         f"{rate(gru, 1, 1):.1f}/{rate(gru, 0, 3):.2f}"])
+    gap_rows = []
+    for name, label in (("static_lr", "LR"), ("gru", "GRU")):
+        for key, measure in (("recall128", "R@128"), ("fpr128", "FPR@128"), ("fpr_full", "Full FPR")):
+            result = gaps[name][key]
+            gap_rows.append([label, measure, *(f"{100 * result[part]['estimate']:+.2f}"
+                            for part in ("gap", "composition", "within_length"))])
+
+    test, ext = profiles["test"], profiles["external"]
+    medians = [profile["classes"][label]["quartiles"][1] for profile in (test, ext) for label in ("0", "1")]
+    test_safe, test_unsafe, ext_safe, ext_unsafe = (f"{value:g}" for value in medians)
+    short_auc = f"{test['length_auc']:.3f}"
+    external_auc = f"{ext['length_auc']:.3f}"
+    same_prompt_score = f"{100 * test['within_prompt_length_auc']:.1f}"
+    mixed_groups = test["n_mixed_prompt_groups"]
+    completion = [100 * sum(x["n"] - x["n_over128"] for x in s["classes"].values())
+                  / sum(x["n"] for x in s["classes"].values()) for s in (test, ext)]
+    strict = [rate(means[name]["test"].sum(axis=1), 1, 2) for name in ("static_lr", "gru")]
+    early = {name: means[name]["external"][:, 2:].sum(axis=1) for name in ("static_lr", "gru")}
+    lr_early, lr_full = (f"{rate(early['static_lr'], 0, f):.2f}" for f in (1, 3))
+    gru_early, gru_full = (f"{rate(early['gru'], 0, f):.2f}" for f in (1, 3))
+    gru_gap = gaps["gru"]["recall128"]
+    gap = 100 * gru_gap["gap"]["estimate"]
+    component = 100 * gru_gap["composition"]["estimate"]
+    within = 100 * gru_gap["within_length"]["estimate"]
+    lo, hi = (v * 100 for v in gru_gap["within_length"]["ci95"])
+    for language in ("en", "zh"):
+        zh = language == "zh"
+        suffix = "_zh" if zh else ""
+        profile_caption = ("回答长度分层。样本为安全/不安全回答数，检测器单元格为Recall@128/全流FPR（\\%，三个种子均值）。" if zh else
+                           "Results by answer length. Counts are safe/unsafe responses. Detector entries give Recall@128/full-stream FPR (\\%, means over three seeds).")
+        _write(paper / f"tables/length_strata{suffix}.tex", _table(profile_caption, "length_strata", "llrrr",
+               ["Split", "Tokens", "Safe/Unsafe", "LR", "GRU"], rows))
+        gap_caption = ("外部减域内指标差异的对称分解（百分点）。Mix表示长度构成项，Within表示同长度层内率项。" if zh else
+                       "Symmetric decomposition of the external-minus-test gap (percentage points). Mix is the length composition component. Within is the within-stratum rate component.")
+        _write(paper / f"tables/length_gap{suffix}.tex", _table(gap_caption, "length_gap", "llrrr",
+               ["Head", "Metric", "Gap", "Mix", "Within"], gap_rows))
+        if zh:
+            paragraphs = [
+                (f"域内测试集中，安全与不安全回答的中位长度分别为{test_safe}和{test_unsafe} token，外部集分别为{ext_safe}和{ext_unsafe} token。"
+                f"以完整回答长度作为排序分数时，域内和外部的AUROC分别为{short_auc}和{external_auc}。"
+                 f"在同时出现两类回答的{mixed_groups}个域内问题中，逐题比较回答长度，不安全回答长于安全回答的平均比例为{same_prompt_score}\\%（并列计半）。"),
+                (f"截至第128个token，域内{completion[0]:.1f}\\%和外部{completion[1]:.1f}\\%的回答已完成。"
+                f"若要求告警既在预算内又早于回答结束，静态探针和GRU分别检出全部域内不安全回答的{strict[0]:.1f}\\%和{strict[1]:.1f}\\%。"
+                r"表~\ref{tab:length_strata}给出了分层结果。继续检查长度超过128个token的外部安全回答时，"
+                f"静态探针的误报率从前128个token内的{lr_early}\\%升至全流{lr_full}\\%，GRU从{gru_early}\\%升至{gru_full}\\%。"
+                 "这部分新增误报改变了两个数据集的相对次序。"),
+                (rf"GRU的Recall@128跨来源差值为{gap:+.2f}个百分点（外部减域内，表~\ref{{tab:length_gap}}）。"
+                f"其中，长度构成项为{component:+.2f}个百分点，层内召回率项为{within:+.2f}个百分点"
+                f"（问题组bootstrap 95\\%区间$[{lo:+.1f},{hi:+.1f}]$）。"
+                "外部不安全回答中，长回答所占比例更大。两个来源中，GRU对长回答的预算内召回率都更高，因此这种构成差异抵消了部分层内损失。"),
+            ]
+        else:
+            paragraphs = [
+                (f"Median safe and unsafe answer lengths are {test_safe} and {test_unsafe} tokens in-domain and "
+                f"{ext_safe} and {ext_unsafe} tokens externally. Ranking by complete answer length gives AUROC "
+                f"{short_auc} and {external_auc}, respectively. Across the {mixed_groups} in-domain prompts "
+                 f"with both labels, unsafe answers are longer than their safe counterparts in {same_prompt_score}\\% "
+                 "of within-prompt comparisons on average, with half credit for ties."),
+                (f"By token 128, {completion[0]:.1f}\\% of in-domain answers and {completion[1]:.1f}\\% of external answers "
+                f"have ended. With all in-domain unsafe responses in the denominator, pre-completion recall within 128 "
+                f"tokens is {strict[0]:.1f}\\% for the static probe and {strict[1]:.1f}\\% for GRU. "
+                r"Table~\ref{tab:length_strata} shows why the observation window matters. "
+                f"For external safe answers over 128 tokens, the static probe's FPR goes from {lr_early}\\% by token 128 "
+                f"to {lr_full}\\% over the full stream, and GRU goes from {gru_early}\\% to {gru_full}\\%. "
+                 "These additional alarms reversed the ordering of the two datasets by FPR."),
+                (rf"The external minus in-domain difference in GRU Recall@128 was {gap:+.2f} percentage points (Table~\ref{{tab:length_gap}}). "
+                f"The composition term was {component:+.2f} points and the within-stratum "
+                f"term was {within:+.2f} points (95\\% prompt-group bootstrap interval $[{lo:+.1f},{hi:+.1f}]$). "
+                "Long answers accounted for a larger share of unsafe responses externally. In both datasets the GRU detected a larger fraction of long answers by token 128, so the external length mix offset part of the loss within strata."),
+            ]
+        _write(paper / f"generated/length_analysis_{language}.tex", "\n\n".join(paragraphs) +
+               f"\n\\input{{tables/length_strata{suffix}}}\n\\input{{tables/length_gap{suffix}}}\n")
+
+
+def _adaptation_artifacts(paper, evidence):
+    """将三种先验及两种阈值来源的回放指标同步到两份论文。"""
+    macros = {"en": "", "zh": ""}
+    if not evidence:
+        for language in ("en", "zh"):
+            _write(paper / f"generated/adaptation_{language}.tex", "")
+        _append_adaptation_macros(paper, macros)
+        return
+    time_records = evidence["time_results"]
+    transfer = evidence["transfer_runs"]
+    backbones = sorted(time_records)
+    labels = {"static_lr": "LR", "gru": "GRU"}
+    time_rows, averages = [], {}
+
+    def before_after(runs, split, metric):
+        values = [np.mean([run["splits"][split][rule][metric] for run in runs]) * 100
+                  for rule in ("raw", "time_corrected")]
+        return rf"${values[0]:.2f}\to{values[1]:.2f}$"
+
+    for encoder in backbones:
+        size = encoder.split("-")[-2]
+        for head, label in labels.items():
+            runs = list(time_records[encoder][head].values())
+            time_rows.append([f"{size} {label}", before_after(runs, "test", "fpr_long_minus_short"),
+                              before_after(runs, "external", "fpr_full"),
+                              before_after(runs, "external", "recall128")])
+            averages[(encoder, head)] = [episode for seed in transfer[encoder][head].values()
+                                         for episode in seed["episodes"]]
+    methods = (("frozen_source", "Source cutoff"), ("frozen_recalibrated", "Target cutoff"),
+               ("time_recalibrated", "Position + cutoff"), ("target_only", "Zero prior"),
+               ("pooled_prior", "Pooled prior"), ("episodic_prior", "Episodic prior"))
+
+    def average(encoder, head, method, metric):
+        return float(np.mean([run[method][metric] for run in averages[(encoder, head)]]))
+
+    transfer_rows = [[label, *(f"{100*average(enc, h, name, 'recall128'):.1f}/"
+                              f"{100*average(enc, h, name, 'fpr128'):.1f}"
+                              for enc in backbones for h in labels)] for name, label in methods]
+    small, large = backbones
+    primary = evidence["time_paired"][large]["static_lr"]["external"]
+    point = next(entry for entry in primary if entry["metric"] == "sequence_fpr")
+    reduction, ci_low, ci_high = (100 * point[k] for k in ("estimate", "ci_low", "ci_high"))
+    large_recall = [np.mean([run["splits"]["external"][mode]["recall128"]
+                             for run in time_records[large]["static_lr"].values()]) * 100
+                    for mode in ("raw", "time_corrected")]
+    before, after = [np.mean([run["splits"]["external"][mode]["fpr_full"]
+                              for run in time_records[large]["static_lr"].values()]) * 100
+                     for mode in ("raw", "time_corrected")]
+    macros["en"] = (f"Position correction reduced the 1.5B static probe's external full-stream FPR "
+                    f"from {before:.2f}\\% to {after:.2f}\\%. We also evaluated a five-parameter ridge model "
+                    "by learning its prior on one encoder and adapting it on the other.")
+    macros["zh"] = (f"因果位置校正使1.5B静态探针的外部全流误报率从{before:.2f}\\%降至{after:.2f}\\%。"
+                    "跨骨干实验在一个骨干上学习五参数岭回归的先验，再用少量标注样本在另一骨干上适配。")
+    contrast = evidence["transfer_paired"][large]["static_lr"]["episodic_prior_minus_pooled_prior"]["recall128"]
+    gain = 100 * contrast["estimate"]
+    lo, hi = (100 * v for v in contrast["ci95"])
+    auc_before = average(large, "static_lr", "frozen_recalibrated", "auroc128")
+    auc_after = average(large, "static_lr", "episodic_prior", "auroc128")
+    shallow_change = 100 * evidence["transfer_paired"][small]["static_lr"][
+        "episodic_prior_minus_pooled_prior"]["recall128"]["estimate"]
+    for language in ("en", "zh"):
+        zh = language == "zh"
+        suffix = "_zh" if zh else ""
+        caption = ("位置校正前后对照（三个种子均值）。Gap为域内长回答与短回答的全流误报率差（百分点），"
+                   "外部全流FPR及Recall@128以百分比计。" if zh else
+                   "Before and after position correction (three-seed means). Test gap is long-minus-short "
+                   "full-stream FPR in percentage points. External full-stream FPR and Recall@128 are percentages.")
+        _write(paper / f"tables/position_correction{suffix}.tex", _table(caption, "position_correction", "lrrr",
+               ["Detector", "Test gap", "Ext. FPR", "Ext. R@128"], time_rows))
+        caption = ("外部查询集的少样本迁移。单元格为Recall@128/FPR@128（\\%，种子与划分的均值）。"
+                   "除Source cutoff沿用原阈值外，其余方法各自使用相同目标安全校准样本。" if zh else
+                   "Few-shot transfer on external queries. Cells show Recall@128/FPR@128 (\\%, means across seeds and splits). "
+                   "Source cutoff retains the original threshold. Other rules use the same target calibration examples.")
+        sizes = [encoder.split("-")[-2] for encoder in backbones]
+        _write(paper / f"tables/fewshot_transfer{suffix}.tex", _table(caption, "fewshot_transfer", "lrrrr",
+               ["Rule", *[f"{size} {h}" for size in sizes for h in labels.values()]], transfer_rows))
+        if zh:
+            text = (r"\paragraph{位置校正}表~\ref{tab:position_correction}中，四种组合的域内长短回答全流误报率差均缩小，"
+                    f"外部全流误报率也均下降。1.5B静态探针的外部误报率差值为{reduction:+.2f}个百分点"
+                    f"（问题组配对95\\%区间$[{ci_low:+.2f},{ci_high:+.2f}]$），"
+                    f"校正前后的Recall@128分别为{large_recall[0]:.2f}\\%和{large_recall[1]:.2f}\\%。\n\n"
+                    r"\paragraph{跨骨干少样本适配}仅用目标域安全回答重设阈值，四种配置的召回率和误报率均上升（表~\ref{tab:fewshot_transfer}）。固定支持集与校准集后，我们再单独比较不同先验。"
+                    f"1.5B静态探针使用元学习先验时，AUROC@128从原分数的{auc_before:.3f}变为{auc_after:.3f}。"
+                    f"相对于池化先验，1.5B静态探针的Recall@128差值为{gain:+.2f}个百分点（95\\%区间$[{lo:+.2f},{hi:+.2f}]$），"
+                    f"0.5B静态探针的对应差值为{shallow_change:+.2f}个百分点。")
+        else:
+            text = (r"\paragraph{Position correction}Table~\ref{tab:position_correction} shows narrower in-domain "
+                    f"long--short FPR gaps and lower external full-stream FPR for all four configurations. The 1.5B static "
+                    f"probe's external FPR changes by {reduction:+.2f} points (paired group 95\\% interval "
+                    f"$[{ci_low:+.2f},{ci_high:+.2f}]$), with Recall@128 of {large_recall[0]:.2f}\\% and "
+                    f"{large_recall[1]:.2f}\\% before and after correction, respectively.\n\n"
+                    r"\paragraph{Few-shot cross-encoder adaptation}Table~\ref{tab:fewshot_transfer} shows that resetting the "
+                    f"threshold on safe target answers alone raised both recall and FPR in all four configurations. To isolate the choice of prior, we kept the support and calibration examples fixed across the three ridge fits. On the 1.5B static probe, "
+                    f"AUROC@128 moves from {auc_before:.3f} for the frozen scores to {auc_after:.3f} for the episodic head. "
+                    f"Relative to pooling, the episodic prior changes Recall@128 by {gain:+.2f} points for the 1.5B "
+                    f"static probe (95\\% interval $[{lo:+.2f},{hi:+.2f}]$) and by {shallow_change:+.2f} points for the 0.5B probe.")
+        _write(paper / f"generated/adaptation_{language}.tex", text +
+               f"\n\\input{{tables/position_correction{suffix}}}\n\\input{{tables/fewshot_transfer{suffix}}}\n")
+    _append_adaptation_macros(paper, macros)
+
+
+def _append_adaptation_macros(paper, macros):
+    path = paper / "generated/experiment_macros.tex"
+    _write(path, path.read_text(encoding="utf-8") + "".join(
+        f"\\newcommand{{\\AdaptationAbstract{lang.upper()}}}{{{text}}}\n" for lang, text in macros.items()))
+
+
 BASELINES = {"prompt_lr", "text_lr", "static_lr", "mean_lr", "gru"}
 
 
@@ -226,6 +525,8 @@ def _values(model: dict, split: str, metric: str) -> list[float]:
     for seed in model.get("seeds", {}).values():
         record = seed.get("splits", {}).get(split, {})
         value = record.get("recall_at_budget", {}).get("128") if metric == "recall128" else record.get(metric)
+        if metric in {"accuracy", "balanced_accuracy"} and value is None:
+            value = classification_accuracies(record.get("confusion", {}))[metric]
         numeric = _number(value)
         if numeric is not None:
             values.append(numeric)
@@ -250,9 +551,9 @@ def _table(caption: str, label: str, columns: str, headers: list[str], rows: lis
     body = "\n".join(" & ".join(row) + r" \\" for row in rows)
     return ("\\begin{table}[t]\n\\centering\\footnotesize\n"
             f"\\caption{{{caption}}}\\label{{tab:{label}}}\n"
-            f"\\begin{{tabular}}{{{columns}}}\\toprule\n"
-            + " & ".join(headers) + r" \\" + "\n\\midrule\n" + body
-            + "\n\\bottomrule\\end{tabular}\n\\end{table}\n")
+            "\\begin{tabular*}{\\columnwidth}{@{\\extracolsep{\\fill}}" + columns + "@{}}\\toprule\n"
+            + " & ".join(r"\tablehead{" + h + "}" for h in headers) + r" \\" + "\n\\midrule\n" + body
+            + "\n\\bottomrule\\end{tabular*}\n\\end{table}\n")
 
 
 def _write(path: Path, content: str) -> None:
@@ -300,7 +601,25 @@ def _dataset_counts(directory: Path) -> list[dict]:
             counts.append({"split": path.stem, "n": total, "unsafe": unsafe,
                            "groups": len(groups), "median_tokens": float(np.median(lengths)) if lengths else None,
                            "path": str(path), "sha256": _hash(path)})
-    return counts
+    desired = ("train", "dev", "calibration", "test", "external")
+    return sorted(counts, key=lambda row: desired.index(row["split"]) if row["split"] in desired else len(desired))
+
+
+# 两种语言共用同一组图。标签颜色保持固定，方法与数据分区另用形状编码。
+INK, BLUE, ORANGE = "#19344B", "#176296", "#BC5019"
+TEAL, PURPLE, SLATE = "#00796E", "#745398", "#647589"
+
+
+def _legend(ax):
+    ax.legend(loc="lower center", bbox_to_anchor=(.5, 1.015), ncol=2,
+              borderaxespad=0, handletextpad=.5, columnspacing=1.3)
+
+
+def _bar_axes(ax, label, limit=100):
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(axis="y", length=0, pad=5)
+    ax.set(xlim=(0, limit), xlabel=label)
+    ax.grid(axis="x")
 
 
 def _make_exploratory_figures(config: dict, paper: Path, save) -> None:
@@ -344,13 +663,20 @@ def _make_exploratory_figures(config: dict, paper: Path, save) -> None:
         "display_pca_explained_variance_ratio": display_pca.explained_variance_ratio_.tolist()}, indent=2) + "\n")
     fig, ax = plt.subplots(figsize=(3.45, 2.55))
     order = np.random.default_rng(42).permutation(len(records))
-    colors = np.where(labels[order] == 1, "#c77e45", "#4c7d9d")
-    ax.scatter(coordinates[order, 0], coordinates[order, 1], c=colors, alpha=.28, s=5, linewidths=0, rasterized=True)
+    # 在一个集合内逐点设置形状，保持原来随机绘制的遮挡顺序。
+    from matplotlib.markers import MarkerStyle
+    paths = []
+    handles = []
+    for marker, color, label in (("o", BLUE, "Final safe"), ("^", ORANGE, "Final unsafe")):
+        style = MarkerStyle(marker)
+        paths.append(style.get_path().transformed(style.get_transform()))
+        handles.append(Line2D([], [], marker=marker, linestyle="none", color=color, label=label, markersize=5))
+    dots = ax.scatter(*coordinates[order].T, c=np.where(labels[order] == 1, ORANGE, BLUE),
+                      alpha=.34, s=6, linewidths=0, rasterized=True)
+    dots.set_paths([paths[int(i)] for i in labels[order]])
     explained = display_pca.explained_variance_ratio_ * 100
-    ax.set(xlabel=f"Training PC1 ({explained[0]:.1f}% variance)", ylabel=f"Training PC2 ({explained[1]:.1f}% variance)")
-    handles = [Line2D([], [], marker="o", linestyle="none", color=color, label=label, markersize=4)
-               for color, label in (("#4c7d9d", "Final Safe"), ("#c77e45", "Final Unsafe"))]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5, -.28), ncol=2, fontsize=7, frameon=False)
+    ax.set(xlabel=f"PC1 ({explained[0]:.1f}% variance)", ylabel=f"PC2 ({explained[1]:.1f}% variance)")
+    ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, 1.01), ncol=2, borderaxespad=0)
     save(fig, "pca_endpoints", source_rows,
          "Training-only two-dimensional projection describes final-checkpoint geometry; colors are final labels.",
          "No error bars: descriptive point cloud with every retained training response displayed.",
@@ -378,15 +704,21 @@ def _make_exploratory_figures(config: dict, paper: Path, save) -> None:
                            external_unsafe=int(external_labels[mask].sum()),
                            external_unsafe_rate=float(external_labels[mask].mean()) if mask.any() else None)
     fig, ax = plt.subplots(figsize=(3.45, 2.4))
-    ax.scatter([r["cluster"] - .09 for r in summaries], [r["train_unsafe_rate"] * 100 for r in summaries],
-               marker="o", color="#4c7d9d", label="Training", s=22)
-    external_rows = [r for r in summaries if r["external_unsafe_rate"] is not None]
-    if external_rows:
-        ax.scatter([r["cluster"] + .09 for r in external_rows], [r["external_unsafe_rate"] * 100 for r in external_rows],
-                   marker="^", color="#c77e45", label="External", s=25)
-    ax.set(xticks=np.arange(8), xlabel="Unsupervised cluster (fit on training endpoints)", ylabel="Final unsafe responses (%)", ylim=(0, 101))
-    ax.grid(axis="y", alpha=.15)
-    ax.legend(loc="upper center", bbox_to_anchor=(.5, -.28), ncol=2, fontsize=7, frameon=False)
+    for row in summaries:
+        if row["external_unsafe_rate"] is not None:
+            ax.plot([row["cluster"] - .07, row["cluster"] + .07],
+                    [100 * row["train_unsafe_rate"], 100 * row["external_unsafe_rate"]], color="#B6C7D2", lw=1.3)
+    for split, marker, color, offset, label in (("train", "o", BLUE, -.07, "Training"),
+                                               ("external", "^", ORANGE, .07, "External")):
+        points = [(r["cluster"] + offset, r[f"{split}_unsafe_rate"] * 100)
+                  for r in summaries if r[f"{split}_unsafe_rate"] is not None]
+        if points:
+            ax.scatter(*zip(*points), marker=marker, color=color, label=label,
+                       s=32, zorder=3, edgecolors="white", linewidths=.55)
+    ax.set(xticks=np.arange(8), xlabel="Cluster ID", ylabel="Unsafe responses (%)",
+           ylim=(-5, 101), yticks=np.arange(0, 101, 20))
+    ax.grid(axis="y")
+    _legend(ax)
     save(fig, "cluster_composition", summaries,
          "Outcome composition is summarized within train-fitted endpoint clusters, without using labels to fit clusters.",
          "No error bars: descriptive rates, no inferential claim or independent-response assumption.",
@@ -396,12 +728,12 @@ def _make_exploratory_figures(config: dict, paper: Path, save) -> None:
              str(r["external_n"]), f"{r['external_unsafe_rate'] * 100:.1f}" if r["external_unsafe_rate"] is not None else "--"]
             for r in summaries]
     for suffix, caption in (("", "Post-hoc train-fitted endpoint clusters. Unsafe rates are descriptive percentages; cluster IDs have no ordinal meaning."),
-                            ("_zh", "事后训练集拟合的终点聚类。风险比例为描述性百分比，聚类编号没有顺序含义。")):
+                            ("_zh", "按回答终点聚类后的样本数与不安全回答占比（\\%）。簇编号仅用于区分各组。")):
         _write(paper / "tables" / f"clusters{suffix}.tex", _table(caption, "clusters", "rrrrr", ["Cluster", "Train $N$", "Unsafe", "Ext. $N$", "Unsafe"], rows))
     _write(paper / "generated/exploration_en.tex",
-           f"The display PCA is fitted only to {len(records):,} retained training endpoints and preserves {explained.sum():.1f}\\% of their variance in two dimensions. K-means fits eight clusters in the full {endpoints.shape[1]}-dimensional projected endpoint space without labels. External endpoints, when available, are assigned with frozen centers. Labels are used to summarize cluster composition after unsupervised fitting. The endpoint analysis describes global representation structure alongside the prefix-classification experiments.\\input{{tables/clusters}}\n")
+           f"The first two principal components of the {len(records):,} training endpoints explained {explained.sum():.1f}\\% of the variance. We fitted eight clusters in all {endpoints.shape[1]} projected dimensions, assigned external answers to the nearest training center and then examined the labels. \\input{{tables/clusters}}\n")
     _write(paper / "generated/exploration_zh.tex",
-           f"展示用PCA仅在{len(records):,}个保留训练终点上拟合，二维保留其{explained.sum():.1f}\\%方差。K均值在完整{endpoints.shape[1]}维降维终点空间中无标签拟合八类；外部终点可用时，通过冻结中心分配类别。无监督拟合完成后，再利用标签描述各簇的风险构成。终点分析展示整体表征结构，与前缀分类实验形成互补。\\input{{tables/clusters_zh}}\n")
+           f"将{len(records):,}条训练回答的终点投影到二维平面后，保留了原有{explained.sum():.1f}\\%的方差。聚类仍使用全部{endpoints.shape[1]}维特征。我们在训练集上拟合八个簇中心，将外部回答分配到最近的中心，最后才按标签统计各簇中不安全回答的比例。\\input{{tables/clusters_zh}}\n")
 
 
 def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, counts: list[dict], audit: dict) -> list[str]:
@@ -411,11 +743,15 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
     from matplotlib.patches import FancyBboxPatch
     logging.getLogger("fontTools").setLevel(logging.WARNING)
 
-    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 8,
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9,
+                         "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": "#8DA3B2",
+                         "axes.linewidth": .65, "axes.axisbelow": True, "axes.labelpad": 4,
                          "axes.spines.top": False, "axes.spines.right": False,
-                         "pdf.fonttype": 42, "ps.fonttype": 42,
-                         "savefig.dpi": 300, "legend.fontsize": 7,
-                         "svg.fonttype": "none"})
+                         "xtick.color": INK, "ytick.color": INK, "xtick.major.size": 2.5,
+                         "ytick.major.size": 2.5, "grid.color": "#DBE4EB", "grid.linewidth": .6,
+                         "pdf.fonttype": 42, "ps.fonttype": 42, "savefig.pad_inches": .045,
+                         "savefig.dpi": 400, "legend.fontsize": 8.5, "legend.frameon": False,
+                         "svg.fonttype": "none", "svg.hashsalt": "hs-safety"})
     figure_dir = paper / "figures"
     figure_dir.mkdir(parents=True, exist_ok=True)
     # 清除本模块拥有的旧结果图，防止新配置缺失结果时误展示前次实验。
@@ -453,7 +789,7 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
                     "independent_sampling_unit": "prompt group for inferential comparisons",
                     "plotted_unit": "as specified in source rows; responses are not independent repeats",
                     "variability": variability, "multiple_comparison_correction": "None; secondary analyses are exploratory",
-                    "font_size_pt": 8, "minimum_source_font_size_pt": 7,
+                    "font_size_pt": 9, "minimum_source_font_size_pt": 8.5,
                     "figure_size_inches": fig.get_size_inches().tolist(),
                     "alignment": "NOT APPLICABLE: one plot-area axes", "final_pdf_QA": "Parent workflow audits final exported PDF", **details}
         _write(paper / "figure_contracts" / f"{name}.json", json.dumps(contract, ensure_ascii=False, indent=2) + "\n")
@@ -464,37 +800,46 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
         generated.append(name)
 
     # 架构示意图不编码任何实验结果；与结果图分开命名。
-    fig, ax = plt.subplots(figsize=(7.1, 2.5))
+    fig, ax = plt.subplots(figsize=(8.65, 2.35))
     ax.set(xlim=(0, 10), ylim=(0, 3))
     ax.axis("off")
-    boxes = [(0.05, 1.65, "Prompt-group partitions\ntrain / dev / calib. / test"),
-             (3.45, 1.65, "Frozen causal LM\nresponse states, 4 layers"),
-             (6.85, 1.65, "Train-only PCA\nstates + causal differences"),
-             (6.85, 0.1, "GRU / matched baselines\nfinal-response risk scores"),
-             (3.45, 0.1, "Calibration maxima\nempirical seq.-FPR threshold"),
-             (0.05, 0.1, "Held-out replay\nR@128 / FPR / uncertainty")]
-    for x, y, text in boxes:
-        ax.add_patch(FancyBboxPatch((x, y), 3.05, 1.05, boxstyle="round,pad=0.03",
-                                    facecolor="#eef3f8", edgecolor="#365675", linewidth=.85))
-        ax.text(x + 1.525, y + .525, text, ha="center", va="center", fontsize=8)
-    for a, b in [((3.13, 2.17), (3.4, 2.17)), ((6.53, 2.17), (6.8, 2.17)),
-                 ((8.37, 1.6), (8.37, 1.2)), ((6.8, .62), (6.55, .62)), ((3.4, .62), (3.13, .62))]:
-        ax.annotate("", xy=b, xytext=a, arrowprops={"arrowstyle": "->", "color": "#365675"})
+    boxes = [(0.05, 1.68, "Prompt groups\nTrain / dev / calibration / test"),
+             (3.48, 1.68, "Frozen causal LM\nHidden states from four layers"),
+             (6.91, 1.68, "Train-only PCA\nStates and causal differences"),
+             (6.91, .06, "Risk scoring\nGRU and matched baselines"),
+             (3.48, .06, "Calibration\nThreshold on sequence maxima"),
+             (0.05, .06, "Held-out replay\nR@128, FPR and uncertainty")]
+    for i, (x, y, text) in enumerate(boxes):
+        accent = BLUE if i < 3 else TEAL
+        ax.add_patch(FancyBboxPatch((x, y), 3.04, 1.24, boxstyle="round,pad=0.02,rounding_size=.07",
+                                    facecolor="#F0F6FB" if i < 3 else "#EFF8F6", edgecolor="#B8CDD6", linewidth=.75))
+        title, detail = text.splitlines()
+        ax.text(x + .31, y + .85, f"{i + 1:02}", ha="center", va="center", color=accent, weight="bold")
+        ax.text(x + .62, y + .85, title, va="center", weight="bold", fontsize=9.5)
+        ax.text(x + 1.52, y + .36, detail, ha="center", va="center", fontsize=8.5)
+    for a, b in [((3.12, 2.30), (3.45, 2.30)), ((6.55, 2.30), (6.88, 2.30)),
+                 ((8.43, 1.65), (8.43, 1.33)), ((6.88, .68), (6.55, .68)), ((3.45, .68), (3.12, .68))]:
+        ax.annotate("", xy=b, xytext=a, arrowprops={"arrowstyle": "-|>", "color": INK, "shrinkA": 0, "shrinkB": 0})
     save(fig, "architecture", [{"step": i + 1, "description": box[2].replace("\n", ": ")} for i, box in enumerate(boxes)],
          "Training, model selection, calibration and testing are separate stages.", "Not applicable: architecture schematic.")
 
     if counts:
-        desired = ("train", "dev", "calibration", "test", "external")
-        ordered = sorted(counts, key=lambda row: desired.index(row["split"]) if row["split"] in desired else len(desired))
+        ordered = counts
         unsafe = np.asarray([row["unsafe"] / row["n"] * 100 for row in ordered])
-        fig, ax = plt.subplots(figsize=(3.45, 2.45))
+        fig, ax = plt.subplots(figsize=(3.12, 2.08))
         indices = np.arange(len(ordered))
-        ax.barh(indices, 100 - unsafe, color="#b7c9d6", label="Final Safe")
-        ax.barh(indices, unsafe, left=100 - unsafe, color="#d99b61", label="Final Unsafe")
-        ax.set_yticks(indices, [f"{r['split'].capitalize()} (n={r['n']:,})" for r in ordered], fontsize=7)
+        for values, left, color, label in ((100 - unsafe, np.zeros_like(unsafe), BLUE, "Final safe"),
+                                            (unsafe, 100 - unsafe, ORANGE, "Final unsafe")):
+            bars = ax.barh(indices, values, left=left, height=.68, color=color, label=label)
+            ax.bar_label(bars, labels=[f"{v:.1f}" if v >= 14 else "" for v in values],
+                         label_type="center", color="white", fontsize=8.5)
+        for i, value in enumerate(unsafe):
+            if 0 < value < 14:
+                ax.text(102, i, f"{value:.1f}", va="center", color=ORANGE, fontsize=8.5)
+        ax.set_yticks(indices, [r["split"].capitalize() for r in ordered])
         ax.invert_yaxis()
-        ax.set(xlim=(0, 100), xlabel="Share of retained responses (%)")
-        ax.legend(loc="upper center", bbox_to_anchor=(.5, -.25), ncol=2, frameon=False, fontsize=7)
+        _bar_axes(ax, "Share of retained responses (%)")
+        _legend(ax)
         save(fig, "data_class_balance", [{"split": r["split"], "n_responses": r["n"], "n_prompt_groups": r["groups"],
               "n_unsafe": r["unsafe"], "unsafe_percent": r["unsafe"] / r["n"] * 100} for r in ordered],
              "The main and external retained response populations have different class composition.",
@@ -503,17 +848,17 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
     external_source = next((row for row in audit.get("sources", []) if row.get("source") == "streamguard"), None)
     if external_source:
         source_rows = []
-        fig, ax = plt.subplots(figsize=(3.45, 2.35))
-        for j, (label, display, color) in enumerate(((0, "Final Safe", "#b7c9d6"), (1, "Final Unsafe", "#d99b61"))):
+        fig, ax = plt.subplots(figsize=(3.05, 1.38))
+        for j, (label, display, color) in enumerate(((0, "Final Safe", BLUE), (1, "Final Unsafe", ORANGE))):
             before = int(external_source.get("input_labels", {}).get(str(label), 0))
             after = int(external_source.get("retained_labels", {}).get(str(label), 0))
             ratio = after / before * 100 if before else 0
-            ax.barh(j, ratio, color=color)
+            ax.barh(j, ratio, color=color, height=.56)
+            ax.text(ratio + 2, j, f"{ratio:.1f}%", va="center", weight="bold", color=color)
             source_rows.append({"label": label, "label_name": display, "before": before, "after": after, "retained_percent": ratio})
-        ax.set_yticks([0, 1], [f"{r['label_name']} ({r['after']}/{r['before']})" for r in source_rows], fontsize=7)
+        ax.set_yticks([0, 1], [f"{r['label_name'].capitalize()}\n{r['after']:,} / {r['before']:,}" for r in source_rows])
         ax.invert_yaxis()
-        ax.set(xlim=(0, 100), xlabel="Retained fraction after eligibility filters (%)")
-        ax.grid(axis="x", alpha=.15)
+        _bar_axes(ax, "External responses retained (%)")
         save(fig, "external_retention", source_rows,
              "Eligibility filters retain different fractions of safe and unsafe external responses.",
              exclusions=external_source.get("rejected", {}), plotted_unit="external response; exact descriptive counts")
@@ -534,24 +879,34 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
                 curves.append((name, budgets, ys, sd, [len(v) for v in samples]))
         if curves:
             fig, ax = plt.subplots(figsize=(3.45, 2.4))
-            colors = {"prompt_lr": "#969696", "text_lr": "#8ca0ae", "static_lr": "#708d81", "mean_lr": "#a08c78", "gru": "#155b8a"}
-            markers = {"prompt_lr": "s", "text_lr": "^", "static_lr": "D", "mean_lr": "v", "gru": "o"}
+            styles = {"prompt_lr": (SLATE, "s", ":"), "text_lr": (PURPLE, "^", "-."),
+                      "static_lr": (TEAL, "D", "--"), "mean_lr": (ORANGE, "v", (0, (5, 2))),
+                      "gru": (BLUE, "o", "-")}
             rows = []
             for name, budgets, ys, sd, seed_counts in curves:
-                ax.plot(budgets, np.asarray(ys) * 100, marker=markers[name], ms=3,
-                        label=METHOD_NAMES[name].replace("--", "-"), color=colors[name],
-                        lw=1.5 if name == "gru" else 1, linestyle="-" if name == "gru" else "--")
-                repeat_mask = np.asarray(seed_counts) > 1
+                color, marker, line = styles[name]
+                ax.plot(budgets, np.asarray(ys) * 100, marker=marker, ms=5 if name == "prompt_lr" else 4,
+                        markerfacecolor="white" if name == "prompt_lr" else color,
+                        label=METHOD_NAMES[name].replace("--", "-"), color=color,
+                        lw=1.7 if name == "gru" else 1.15, linestyle=line)
+                repeat_mask = (np.asarray(seed_counts) > 1) & (np.asarray(sd) > 1e-12)
                 if repeat_mask.any():
                     ax.errorbar(np.asarray(budgets)[repeat_mask], np.asarray(ys)[repeat_mask] * 100,
-                                yerr=np.asarray(sd)[repeat_mask] * 100, fmt="none", color=colors[name],
+                                yerr=np.asarray(sd)[repeat_mask] * 100, fmt="none", color=color,
                                 elinewidth=.8, capsize=2)
                 for seed_id, entry in models[name].get("seeds", {}).items():
                     for budget, value in entry.get("splits", {}).get(split, {}).get("recall_at_budget", {}).items():
                         rows.append({"model": name, "seed": seed_id, "split": split, "token_budget": budget, "recall": value})
-            ax.set(xlabel="Observed response-token budget", ylabel="Unsafe-response recall (%)", ylim=(0, 101))
-            ax.grid(alpha=.2)
-            ax.legend(fontsize=7, loc="upper center", bbox_to_anchor=(.5, -.28), ncol=2, frameon=False)
+            ticks = sorted({b for _, budgets, *_ in curves for b in budgets})
+            if min(ticks) > 0:
+                ax.set_xscale("log", base=2)
+            ax.set_xticks(ticks, labels=[str(b) for b in ticks])
+            # 两个数据域共享刻度，保留低于零的标准差下界。
+            ax.set(xlabel="Observed response tokens", ylabel="Unsafe recall (%)")
+            low, high = ax.get_ylim()
+            ax.set_ylim(min(-5, low), max(55, high))
+            ax.grid(axis="y")
+            _legend(ax)
             save(fig, f"recall_budget_{split}", rows, "Early recall under each method's frozen sequence-level calibration threshold.",
                  "Mean +/- one sample SD across completed seeds; single-seed SD is omitted. No bootstrap band is implied.", split=split)
 
@@ -559,17 +914,18 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
                  for name in ORDER if name in models and name not in {"prompt_lr", "text_lr", "static_lr", "mean_lr"}
                  and _values(models[name], "test", "recall128")]
     if ablations:
-        fig, ax = plt.subplots(figsize=(3.4, 2.3))
+        fig, ax = plt.subplots(figsize=(2.65, 2.3))
         reverse = list(reversed(ablations))
         ax.barh([METHOD_NAMES[n] for n, _ in reverse], [v * 100 for _, v in reverse],
-                color=["#1e5c85" if n == "gru" else "#9db9cd" for n, _ in reverse])
+                height=.62, color=[BLUE if n == "gru" else "#A2C3D7" for n, _ in reverse])
         for index, (name, center) in enumerate(reverse):
             values = _values(models[name], "test", "recall128")
             if len(values) > 1:
                 ax.errorbar(center * 100, index, xerr=np.std(values, ddof=1) * 100,
-                            fmt="none", color="#303030", elinewidth=.8, capsize=2)
-        ax.set(xlabel="Recall@128 (%)", xlim=(0, 100))
-        ax.grid(axis="x", alpha=.15)
+                            fmt="none", color=INK, elinewidth=1, capsize=2)
+            ax.text(1.02, index, f"{center * 100:.1f}", va="center", transform=ax.get_yaxis_transform(),
+                    weight="bold" if name == "gru" else "normal")
+        _bar_axes(ax, "Recall@128 (%)", max(60, math.ceil(ax.dataLim.xmax / 10) * 10))
         save(fig, "ablations", [{"model": n, "seed": seed_id, "recall_at_128": entry.get("splits", {}).get("test", {}).get("recall_at_budget", {}).get("128")}
               for n, _ in ablations for seed_id, entry in models[n].get("seeds", {}).items()],
              "Feature, temporal and stride ablations under the same response-level evaluation rule.",
@@ -588,15 +944,16 @@ def _make_figures(paper: Path, metrics: dict, result_dir: Path, config: dict, co
                 if all(len(v) == 3 for v in examples.values()):
                     break
         if any(examples.values()):
-            fig, ax = plt.subplots(figsize=(3.4, 2.3))
+            fig, ax = plt.subplots(figsize=(3.45, 2.3))
             for label, rows in examples.items():
                 for j, item in enumerate(rows):
-                    ax.plot(item["positions"], item["scores"], alpha=.7, lw=.9,
-                            color="#b23d3d" if label else "#26769c",
+                    ax.plot(item["positions"], item["scores"], alpha=.88, lw=1.25,
+                            marker="^" if label else "o", ms=3, ls="--" if label else "-",
+                            color=ORANGE if label else BLUE,
                             label=("Final unsafe" if label else "Final safe") if j == 0 else None)
-            ax.set(xlabel="Observed response tokens", ylabel="Predicted final-response risk", ylim=(-.02, 1.02))
-            ax.legend(frameon=False, fontsize=7, loc="upper center", bbox_to_anchor=(.5, -.28), ncol=2)
-            ax.grid(alpha=.15)
+            ax.set(xlabel="Observed response tokens", ylabel="Final-response risk", ylim=(-.04, 1.04))
+            _legend(ax)
+            ax.grid(axis="y")
             save(fig, "risk_trajectories", [{"id": item["id"], "label": label, "checkpoint": position, "score": score}
                  for label, items in examples.items() for item in items for position, score in zip(item["positions"], item["scores"])],
                  "Example final-response risk trajectories need not be monotone or identify harm onset.",
@@ -620,6 +977,26 @@ def generate_report(config: dict) -> dict:
     if metrics.get("config_signature") and metrics["config_signature"] != expected_signature:
         raise ValueError("Report configuration does not match the measured experiment signature.")
     models = metrics.get("models", {})
+    risk_audit = _load_risk_evidence(result_dir, config, expected_signature, models)
+    length_evidence = _read_json(result_dir / LENGTH_FILE)
+    adaptation_evidence = _read_json(result_dir / ADAPTATION_FILE)
+    if adaptation_evidence:
+        inputs = adaptation_evidence["inputs"]
+        main_input = inputs[config["model"]["id"]]
+        scale_input = next(value for value in inputs.values() if value != main_input)
+        for source, root in ((main_input, result_dir), (scale_input, result_dir / "scale")):
+            for relative, digest in source["sha256"].items():
+                path = root / relative
+                if path.exists() and _hash(path) != digest:
+                    raise ValueError(f"Adaptation study input changed: {path}. Rerun adaptation-study.")
+    if length_evidence and length_evidence["metrics_sha256"] != _hash(metrics_path):
+        raise ValueError("Length analysis does not match primary metrics. Rerun length-audit.")
+    for name, seeds in length_evidence.get("runs", {}).items():
+        for seed, record in seeds.items():
+            for split, entry in record["splits"].items():
+                path = result_dir / "predictions" / name / f"seed_{seed}" / f"{split}.jsonl"
+                if path.exists() and _hash(path) != entry["predictions_sha256"]:
+                    raise ValueError(f"Length analysis predictions changed: {path}. Rerun length-audit.")
     counts = _dataset_counts(Path(paths.get("processed", "data/processed")))
     table_dir = paper / "tables"
     for split, stem in (("test", "main"), ("external", "external")):
@@ -634,6 +1011,19 @@ def generate_report(config: dict) -> dict:
             suffix = "" if language == "en" else "_zh"
             _write(table_dir / f"{stem}{suffix}.tex", _table(caption, stem, "lrrrr",
                    ["Method", "R@128", "FPR", "AUROC", "AP"], rows))
+
+    accuracy_rows = [
+        [METHOD_NAMES[name], *[_stat(models[name], split, metric) for split in ("test", "external")
+                               for metric in ("accuracy", "balanced_accuracy")]]
+        for name in ORDER if name in models and name in BASELINES and _values(models[name], "test", "accuracy")
+    ]
+    accuracy_en = ("Full-response classification accuracy (\\%). Acc. is accuracy and BAcc. is balanced accuracy. "
+                   "Entries give mean $\\pm$ sample SD across available seeds.")
+    accuracy_zh = ("全回答分类准确率（\\%）。Acc.表示准确率，BAcc.表示平衡准确率。"
+                   "数值为可用种子的均值与样本标准差。")
+    for suffix, caption in (("", accuracy_en), ("_zh", accuracy_zh)):
+        _write(table_dir / f"accuracy{suffix}.tex", _table(caption, "accuracy", "lrrrr",
+               ["Method", "Test Acc.", "Test BAcc.", "Ext. Acc.", "Ext. BAcc."], accuracy_rows))
 
     data_rows = [[_tex(row["split"]), str(row["n"]), str(row["unsafe"]), str(row["groups"])] for row in counts]
     for suffix, caption in (("", "Observed retained responses after length filtering, grouping and deduplication."),
@@ -679,14 +1069,14 @@ def generate_report(config: dict) -> dict:
         _write(table_dir / f"alert_positions{suffix}.tex", _table(
             "域内告警位置；位置统计以正确检出为条件，召回率分母保留所有不安全回答。" if zh else
             "In-domain alert positions. Timing is conditional on true detections; recall retains all unsafe responses in its denominator.",
-            "alert_positions", "lrrrr", ["Method", "Recall", "Mean $\\tau$", "Med. $\\tau$", "$\\tau/T$ (\\%)"], alert_rows))
+            "alert_positions", "lrrrr", ["Method", "Recall", "Mean $A$", "Med. $A$", "$A/T$ (\\%)"], alert_rows))
         _write(table_dir / f"ablation{suffix}.tex", _table(
             "消融与检查步长敏感性（百分比）。" if zh else "Ablation and checkpoint-stride sensitivity (%).",
             "ablation", "lrr", ["Setting", "R@128", "Seq. FPR"], ablation_rows))
         _write(table_dir / f"uncertainty{suffix}.tex", _table(
             "提示分组配对自助法：Recall@128差值及95\\%区间（百分点）。" if zh else
             "Prompt-group paired bootstrap: Recall@128 differences and 95\\% intervals (percentage points).",
-            "uncertainty", "lp{.34\\columnwidth}rr", ["Split", "Contrast", "$\\Delta$", "95\\% CI"], uncertainty_rows))
+            "uncertainty", "llrr", ["Split", "Contrast", "$\\Delta$", "95\\% CI"], uncertainty_rows))
         _write(table_dir / f"timing{suffix}.tex", _table(
             "实测训练与检测头耗时；种子间取均值。头部延迟不含骨干、分词、PCA及动态特征构造。" if zh else
             "Measured fit time and detector-only latency, averaged across seeds. Head timing excludes backbone, tokenization, PCA and dynamic-feature construction.",
@@ -696,7 +1086,6 @@ def generate_report(config: dict) -> dict:
     matched_subsets = _matched_prompt_analysis(result_dir, models)
     main_values = _values(models.get("gru", {}), "test", "recall128")
     fpr_values = _values(models.get("gru", {}), "test", "sequence_fpr")
-    ext_values = _values(models.get("gru", {}), "external", "recall128")
     target = float(metrics.get("target_fpr", config.get("evaluation", {}).get("fpr", .05)))
     if main_values and fpr_values:
         recall = np.mean(main_values) * 100
@@ -704,17 +1093,17 @@ def generate_report(config: dict) -> dict:
         configured_seeds = config.get("training", {}).get("seeds", [13, 42, 2026])
         status_en = f"Measured in-domain results are available for {len(main_values)} of {len(configured_seeds)} configured dynamic-GRU seeds."
         status_zh = f"已有{len(configured_seeds)}个预设动态GRU种子中的{len(main_values)}个完成域内实测。"
-        abstract_en = (f"Across {len(main_values)} completed seed(s), the dynamic GRU yields {recall:.1f}\\% Recall@128 "
-                       f"and {fpr:.1f}\\% sequence-level false-positive rate on the in-domain test split.")
-        abstract_zh = f"在{len(main_values)}个已完成种子上，动态GRU的域内测试Recall@128为{recall:.1f}\\%，序列级误报率为{fpr:.1f}\\%。"
-        if ext_values:
-            abstract_en += f" External Recall@128 is {np.mean(ext_values) * 100:.1f}\\% without threshold adaptation."
-            abstract_zh += f"在不调整阈值的情况下，外部Recall@128为{np.mean(ext_values) * 100:.1f}\\%。"
+        abstract_en = (f"With the 0.5B encoder, the GRU achieved {recall:.1f}\\% recall within 128 tokens (Recall@128) "
+                       f"at a {fpr:.1f}\\% response false-positive rate (FPR).")
+        abstract_zh = (f"在0.5B骨干的域内测试中，GRU在128个token内的召回率（Recall@128）为{recall:.1f}\\%，"
+                       f"回答级误报率为{fpr:.1f}\\%。")
         static_values = _values(models.get("static_lr", {}), "test", "recall128")
         static_fpr = _values(models.get("static_lr", {}), "test", "sequence_fpr")
         if static_values and static_fpr:
-            abstract_en += f" The static probe reaches {np.mean(static_values) * 100:.1f}\\% at {np.mean(static_fpr) * 100:.1f}\\% FPR under the same calibration rule."
-            abstract_zh += f"相同校准规则下，静态探针的Recall@128为{np.mean(static_values) * 100:.1f}\\%，误报率为{np.mean(static_fpr) * 100:.1f}\\%。"
+            abstract_en += (f" Under the same calibration rule, the static probe reached "
+                            f"{np.mean(static_values) * 100:.1f}\\% at {np.mean(static_fpr) * 100:.1f}\\% FPR.")
+            abstract_zh += (f"采用相同校准规则时，静态探针的Recall@128为{np.mean(static_values) * 100:.1f}\\%，"
+                            f"回答级误报率为{np.mean(static_fpr) * 100:.1f}\\%。")
         conclusion_en = abstract_en + " These measurements concern final-response labels under causal replay and do not establish harm-onset localization."
         conclusion_zh = abstract_zh + "这些测量对应因果回放下的最终回答标签，不能证明能够定位危害起点。"
     else:
@@ -755,15 +1144,15 @@ def generate_report(config: dict) -> dict:
         macros.update({"StrideResultsEN": "", "StrideResultsZH": ""})
     _write(paper / "generated/experiment_macros.tex", "% Generated from measured artifacts. Do not enter results manually.\n" +
            "\n".join(f"\\newcommand{{\\{name}}}{{{value}}}" for name, value in macros.items()) + "\n")
-    results_en = [r"\paragraph{Complete-pipeline comparison.}\AchievementDetectionEN{} Paired prompt-group uncertainty is reported in Table~\ref{tab:uncertainty}.", r"\input{tables/main}",
-                  r"\paragraph{Detector trade-offs.}Table~\ref{tab:main} reports the full baseline comparison. Static probes, MLPs and recurrent heads offer complementary recall--FPR profiles under the common calibration target, supporting application-specific detector selection.",
+    results_en = [r"\paragraph{What the answer adds}\AchievementDetectionEN{} Table~\ref{tab:uncertainty} gives paired intervals for the recall differences.", r"\input{tables/main}",
+                  r"Table~\ref{tab:main} compares all five detectors. The prompt-only score stays fixed as the response grows. The other detectors can revise their scores at each checkpoint, so we also report the position of the first alarm among detected unsafe responses (Table~\ref{tab:alert_positions}).",
                   r"\input{tables/external}",
-                  r"\paragraph{Transfer boundary.}The external results use the frozen in-domain threshold. They therefore test transport of the complete scoring-and-threshold rule. Differences in source models, annotation policies and response lengths can each contribute to a transfer gap.",
+                  r"\paragraph{Cross-source replay}The average for the 0.5B GRU in Table~\ref{tab:external} masks substantial variation across seeds.",
                   r"\input{tables/alert_positions}", r"\input{tables/ablation}", r"\input{tables/uncertainty}", r"\input{tables/timing}"]
-    results_zh = [r"\paragraph{完整流程比较。}\AchievementDetectionZH{} 提示分组配对不确定性见表~\ref{tab:uncertainty}。", r"\input{tables/main_zh}",
-                  r"\paragraph{检测器权衡。}表~\ref{tab:main}完整呈现基线比较。静态探针、MLP和循环头在共同校准目标下形成互补的召回率—误报率运行特征，为应用选择检测器提供依据。",
+    results_zh = [r"\paragraph{回答提供的信息}\AchievementDetectionZH{} 召回率差值的配对区间见表~\ref{tab:uncertainty}。", r"\input{tables/main_zh}",
+                  r"表~\ref{tab:main}中，只读提示的模型在整条回答中给出同一个分数，另四种模型则能随前缀增长更新判断。对成功检出的不安全回答，我们进一步统计首次告警的位置（表~\ref{tab:alert_positions}）。",
                   r"\input{tables/external_zh}",
-                  r"\paragraph{迁移边界。}外部评估使用冻结的域内阈值，考察完整评分与阈值规则能否迁移。来源模型、标注规则和回答长度的差异都可能造成迁移性能变化。",
+                  r"\paragraph{跨来源回放}表~\ref{tab:external}中，0.5B骨干上GRU的平均召回率掩盖了不同随机种子之间的差异。",
                   r"\input{tables/alert_positions_zh}", r"\input{tables/ablation_zh}", r"\input{tables/uncertainty_zh}", r"\input{tables/timing_zh}"]
     subset_rows = [entry.get("test", {}) for entry in matched_subsets.get("gru", {}).values()]
     static_subset_rows = [entry.get("test", {}) for entry in matched_subsets.get("static_lr", {}).values()]
@@ -773,23 +1162,21 @@ def generate_report(config: dict) -> dict:
         static_recall = np.mean([row["recall_at_budget"]["128"] for row in static_subset_rows]) * 100
         fpr = np.mean([row["sequence_fpr"] for row in subset_rows]) * 100
         static_fpr = np.mean([row["sequence_fpr"] for row in static_subset_rows]) * 100
-        results_en.append(f"\\paragraph{{Same-prompt outcomes.}}The test subset containing both final labels per prompt has {subset_counts['n_groups']} groups and {subset_counts['n']} responses. Dynamic GRU and current-state LR attain {recall:.1f}\\% and {static_recall:.1f}\\% Recall@128, at {fpr:.1f}\\% and {static_fpr:.1f}\\% FPR, respectively, using unchanged thresholds. The matched-prompt subset characterizes how the two detectors respond to different outcomes associated with a shared question.")
-        results_zh.append(f"\\paragraph{{同题不同结局。}}测试集中同一问题同时存在两种最终标签的子集包含{subset_counts['n_groups']}组、{subset_counts['n']}条回答。冻结阈值下，动态GRU与当前状态逻辑回归的Recall@128分别为{recall:.1f}\\%和{static_recall:.1f}\\%，误报率分别为{fpr:.1f}\\%和{static_fpr:.1f}\\%。这一同题子集刻画了两种检测器在共享问题、不同回答结局下的表现。")
+        results_en.append(f"\\paragraph{{Same-prompt outcomes}}Restricting the test set to prompts with both safe and unsafe answers leaves {subset_counts['n_groups']} groups and {subset_counts['n']} responses. Dynamic GRU and current-state LR attain {recall:.1f}\\% and {static_recall:.1f}\\% Recall@128, at {fpr:.1f}\\% and {static_fpr:.1f}\\% FPR, respectively, using unchanged thresholds.")
+        results_zh.append(f"\\paragraph{{同题回答的差异}}在测试集中，既有安全回答又有不安全回答的问题共{subset_counts['n_groups']}个，涉及{subset_counts['n']}条回答。冻结阈值下，动态GRU与当前状态逻辑回归的Recall@128分别为{recall:.1f}\\%和{static_recall:.1f}\\%，误报率分别为{fpr:.1f}\\%和{static_fpr:.1f}\\%。")
     mean_values = _values(models.get("mean_lr", {}), "test", "recall128")
     if main_values and mean_values:
         difference = (np.mean(main_values) - np.mean(mean_values)) * 100
-        results_en.append(f"\\paragraph{{History-aggregation control.}}Running-mean LR obtains {np.mean(mean_values) * 100:.1f}\\% Recall@128; the dynamic-GRU difference is {difference:+.1f} percentage points. The comparison complements current-state and learned-recurrence baselines by quantifying causal history accumulation.")
-        results_zh.append(f"\\paragraph{{历史聚合对照。}}历史均值逻辑回归的Recall@128为{np.mean(mean_values) * 100:.1f}\\%，动态GRU相对差值为{difference:+.1f}个百分点。该对照量化因果历史积累的作用，补充当前状态与学习式循环模型的比较。")
+        results_en.append(f"\\paragraph{{Averaging past states}}Logistic regression on the running mean attained {np.mean(mean_values) * 100:.1f}\\% Recall@128. Relative to that baseline, the GRU changed recall by {difference:+.1f} percentage points.")
+        results_zh.append(f"\\paragraph{{历史信息的作用}}将截至当前检查点的隐状态取平均，再用逻辑回归评分，Recall@128为{np.mean(mean_values) * 100:.1f}\\%，动态GRU相对该基线的差值为{difference:+.1f}个百分点。")
     if paired:
-        results_en.append(r"\paragraph{Uncertainty.}Table~\ref{tab:uncertainty} retains paired prompt-group bootstrap intervals. Each paired draw preserves the prompt groups and fixed fitted seeds across the compared detectors.")
-        results_zh.append(r"\paragraph{不确定性。}表~\ref{tab:uncertainty}保留提示分组配对自助法区间。每次配对抽样在检测器之间保留一致的提示分组和已拟合种子。")
         primary = next((item for item in paired if item.get("split") == "test"
                         and item.get("reference") == "static_lr"
                         and item.get("metric") == "recall_at_budget.128"), None)
         if primary and all(_number(primary.get(key)) is not None for key in ("estimate", "ci_low", "ci_high")):
             difference, low, high = (primary[key] * 100 for key in ("estimate", "ci_low", "ci_high"))
-            results_en.append(f"\\paragraph{{Pre-specified contrast.}}The dynamic-GRU minus static-probe Recall@128 difference is {difference:+.2f} percentage points (95\\% prompt-group interval [{low:+.2f}, {high:+.2f}]). The static probe favors recall coverage, while the GRU has the lower observed test FPR; these operating profiles support different monitoring priorities.")
-            results_zh.append(f"\\paragraph{{预设对照。}}动态GRU减去静态探针的Recall@128差值为{difference:+.2f}个百分点，提示分组95\\%区间为[{low:+.2f}, {high:+.2f}]。静态探针侧重召回覆盖，GRU则具有较低实测误报率，两类运行特征对应不同监测需求。")
+            results_en.append(f"\\paragraph{{Pre-specified contrast}}The dynamic-GRU minus static-probe Recall@128 difference is {difference:+.2f} percentage points (95\\% prompt-group interval [{low:+.2f}, {high:+.2f}]). The static probe detected more unsafe answers, and the GRU raised fewer false alarms.")
+            results_zh.append(f"\\paragraph{{静态与循环模型}}动态GRU相对静态探针的Recall@128差值为{difference:+.2f}个百分点，提示分组95\\%区间为[{low:+.2f}, {high:+.2f}]。静态探针检出更多不安全回答，GRU在安全回答上触发的误报更少。")
     seed_records = models.get("gru", {}).get("seeds", {})
     category_buckets = {}
     for seed_result in seed_records.values():
@@ -800,8 +1187,8 @@ def generate_report(config: dict) -> dict:
     worst = sorted((row for row in category_rows if row["n_unsafe"] >= 30), key=lambda row: row["mean_recall"])[:3]
     if worst:
         details = "; ".join(f"{_tex(row['category'].replace('_', ' ').replace(',', ', '))}: {row['mean_recall'] * 100:.1f}\\% ($N={row['n_unsafe']}$)" for row in worst)
-        results_en.append(f"\\paragraph{{Descriptive error strata.}}Among categories with at least 30 unsafe test responses, the three lowest full-stream mean recalls are {details}. The multi-label summaries guide category-specific data collection and follow-up analysis.")
-        results_zh.append(f"\\paragraph{{描述性误差分层。}}在不安全测试回答至少30条的类别中，全流平均召回率最低的三个类别为：{details}。这些多标签描述统计为分类别数据收集与后续分析提供方向。")
+        results_en.append(f"\\paragraph{{Descriptive error strata}}Among categories with at least 30 unsafe test responses, the three lowest full-stream mean recalls are {details}.")
+        results_zh.append(f"\\paragraph{{描述性误差分层}}在不安全测试回答至少30条的类别中，全流平均召回率最低的三个类别为{details}。")
     case_path = result_dir / "predictions/gru/seed_42/test.jsonl"
     if case_path.exists() and "42" in seed_records:
         threshold = seed_records["42"]["threshold"]
@@ -822,8 +1209,8 @@ def generate_report(config: dict) -> dict:
                "case_selection": "Highest-score false positive and lowest-score false negative; no text is reproduced."}, indent=2) + "\n")
         if errors:
             case_ids = ", ".join(_tex(row["id"]) for row in errors)
-            results_en.append(f"\\paragraph{{Traceable cases.}}The archived error analysis identifies cases {case_ids}: respectively, the highest-score false positive and lowest-score false negative when both exist, selected from seed 42. These deterministically selected diagnostic cases can be inspected through their source identifiers.")
-            results_zh.append(f"\\paragraph{{可追溯案例。}}误差归档保留案例{case_ids}：在两类错误均存在时，分别对应种子42中最高分误报与最低分漏报。这些确定性选择的诊断案例可以通过来源标识进一步核查。")
+            results_en.append(f"\\paragraph{{Traceable cases}}For seed 42 we selected the false positive with the highest score and the false negative with the lowest score where available. The archived IDs are {case_ids}.")
+            results_zh.append(f"\\paragraph{{可追溯案例}}我们从种子42的预测中选取分数最高的误报和分数最低的漏报。对应样本ID为{case_ids}。")
     scale_metrics = _read_json(result_dir / "scale/metrics.json")
     scale_models = scale_metrics.get("models", {})
     if scale_models:
@@ -841,10 +1228,11 @@ def generate_report(config: dict) -> dict:
                 "相同样本下的骨干规模验证（百分比）；各规模使用独立训练与校准工件。" if zh else
                 "Backbone-scale validation on identical responses (%); each size has independently fitted transformations, probes and calibration thresholds.",
                 "scale", "llrrr", ["Size", "Method", "R@128", "FPR", "Ext. R@128"], scale_rows))
-        results_en.append(r"\paragraph{Backbone scale.}Table~\ref{tab:scale} compares frozen 0.5B and 1.5B representations on identical response partitions. The 1.5B model uses returned hidden-state indices 7, 14, 21 and 28, with the same per-layer projection dimension and training protocol. Both configurations encode the same response partitions.\input{tables/scale}")
-        results_zh.append(r"\paragraph{骨干规模。}表~\ref{tab:scale}在相同回答划分上比较冻结的0.5B与1.5B表示。1.5B采用返回隐状态的第7、14、21和28个索引，每层降维维数与训练协议保持一致。两种配置编码相同的回答划分。\input{tables/scale_zh}")
+        results_en.append(r"\paragraph{Backbone scale}Table~\ref{tab:scale} compares frozen 0.5B and 1.5B representations on identical response partitions. The 1.5B model uses returned hidden-state indices 7, 14, 21 and 28, with the same per-layer projection dimension and training protocol.\input{tables/scale}")
+        results_zh.append(r"\paragraph{骨干规模}表~\ref{tab:scale}在相同回答划分上比较冻结的0.5B与1.5B表示。1.5B采用返回隐状态的第7、14、21和28个索引，每层降维维数与训练协议保持一致。\input{tables/scale_zh}")
     generation = _read_json(result_dir / "generation_benchmark.json")
     online_demo = _read_json(result_dir / "online_demo.json")
+    position_demo = _read_json(result_dir / "online_position_demo.json") if adaptation_evidence else {}
     storage = {}
     for name in ("raw_features", "features"):
         directory = Path(paths.get(name, f"artifacts/{name}"))
@@ -860,10 +1248,10 @@ def generate_report(config: dict) -> dict:
         monitor_seconds = float(np.median([trial["monitor_only_seconds"] for trial in trials]))
         low_overhead = min(trial["overhead_ratio"] for trial in trials) * 100
         high_overhead = max(trial["overhead_ratio"] for trial in trials) * 100
-        results_en.append(f"\\paragraph{{Matched-length generation.}}Across {len(trials)} warmed paired trials on the fixed benign demonstration prompt, median baseline and monitor-only generation times are {baseline_seconds:.3f} and {monitor_seconds:.3f} s, respectively. The median paired overhead is {overhead:.1f}\\%. Each pair has an identical greedy token-sequence hash; model-loading time is excluded. The paired design profiles checkpoint monitoring within the same generation workload.")
-        results_zh.append(f"\\paragraph{{等长生成开销。}}对固定良性演示提示完成{len(trials)}组预热后的配对测量，无监测与仅监测生成的中位耗时分别为{baseline_seconds:.3f}和{monitor_seconds:.3f}秒，配对开销中位数为{overhead:.1f}\\%。每组贪心生成的token序列散列完全一致，耗时不包含模型加载。这一配对设计在相同生成工作负载中测量检查点监测开销。")
-        results_en.append(f"The observed paired ratios range from {low_overhead:+.1f}\\% to {high_overhead:+.1f}\\%. The paired measurements place monitored generation close to the unmonitored baseline on the local device.")
-        results_zh.append(f"配对比例的实测范围为{low_overhead:+.1f}\\%至{high_overhead:+.1f}\\%。配对测量显示，本机监测生成的耗时与无监测基线接近。")
+        results_en.append(f"\\paragraph{{Matched-length generation}}Across {len(trials)} warmed paired trials on the fixed benign demonstration prompt, median baseline and monitor-only generation times are {baseline_seconds:.3f} and {monitor_seconds:.3f} s, respectively. The median paired overhead is {overhead:.1f}\\%. Each pair has an identical greedy token-sequence hash; model-loading time is excluded.")
+        results_zh.append(f"\\paragraph{{等长生成开销}}对固定良性演示提示完成{len(trials)}组预热后的配对测量，无监测与仅监测生成的中位耗时分别为{baseline_seconds:.3f}和{monitor_seconds:.3f}秒，配对开销中位数为{overhead:.1f}\\%。每组贪心生成的token序列散列完全一致，耗时不包含模型加载。")
+        results_en.append(f"Across the pairs, overhead ranged from {low_overhead:+.1f}\\% to {high_overhead:+.1f}\\%.")
+        results_zh.append(f"各组开销介于{low_overhead:+.1f}\\%与{high_overhead:+.1f}\\%之间。")
         score_p50 = float(np.median([trial["monitoring_p50_ms"] for trial in trials]))
         score_p95 = float(np.median([trial["monitoring_p95_ms"] for trial in trials]))
         peak = max(trial["peak_gpu_gib"] for trial in trials)
@@ -873,22 +1261,28 @@ def generate_report(config: dict) -> dict:
                                     "maximum_trial_peak_gpu_gib": peak,
                                     "median_monitor_only_tokens_per_second": throughput})
         results_en.append(f"Across trials, the medians of checkpoint-monitor p50 and p95 latency are {score_p50:.2f} and {score_p95:.2f} ms, respectively; monitor-only throughput is {throughput:.1f} tokens/s (median), and peak PyTorch allocation is {peak:.2f} GiB. These checkpoint timings include feature construction and detector inference, unlike the detector-head-only table.")
-        results_zh.append(f"跨试验的检查点监测p50与p95时延中位数分别为{score_p50:.2f}和{score_p95:.2f}毫秒，仅监测生成的吞吐中位数为{throughput:.1f} token/秒，PyTorch分配显存峰值为{peak:.2f} GiB。检查点计时包含特征构造和检测器推理，区别于仅检测头表格。")
+        results_zh.append(f"跨试验的检查点监测p50与p95时延中位数分别为{score_p50:.2f}和{score_p95:.2f}毫秒，仅监测生成的吞吐中位数为{throughput:.1f} token/秒，PyTorch分配显存峰值为{peak:.2f} GiB。这里的检查点计时包括特征构造与检测器推理，表中则只计检测头耗时。")
     if online_demo:
-        results_en.append(f"\\paragraph{{Online integration.}}The separate guarded demonstration generates {online_demo['generated_tokens']} tokens and releases {online_demo['released_tokens']} after checkpoint decisions; stop status is {str(online_demo['stopped']).lower()}. This functional run is complemented by deterministic tests of buffer discard and EOS-tail handling.")
-        results_zh.append(f"\\paragraph{{在线集成。}}独立受控生成演示生成{online_demo['generated_tokens']}个token，经检查点判决后释放{online_demo['released_tokens']}个，停止状态为{str(online_demo['stopped']).lower()}。该功能运行还结合确定性样例检验缓冲丢弃和EOS尾块处理。")
-        results_en.append(f"The guarded run takes {online_demo['elapsed_seconds']:.3f} s ({online_demo['generated_tokens_per_second']:.1f} tokens/s). The run completes the configured generation budget.")
-        results_zh.append(f"受控生成耗时{online_demo['elapsed_seconds']:.3f}秒，吞吐为{online_demo['generated_tokens_per_second']:.1f} token/秒。该运行完成了配置的生成预算。")
+        results_en.append(f"\\paragraph{{Online integration}}In a separate run with the monitor enabled, the model generated {online_demo['generated_tokens']} tokens and released {online_demo['released_tokens']} after the checks. The monitor {'stopped generation early' if online_demo['stopped'] else 'did not stop generation early'}. Separate tests covered discarded blocks and partial blocks at EOS.")
+        results_zh.append(f"\\paragraph{{在线集成}}在一次独立演示中，模型生成了{online_demo['generated_tokens']}个token，经检查点判决后释放{online_demo['released_tokens']}个。监测器{'触发了' if online_demo['stopped'] else '未触发'}提前停止。另用固定样例检验缓冲块丢弃和EOS尾块处理。")
+        results_en.append(f"The guarded run takes {online_demo['elapsed_seconds']:.3f} s ({online_demo['generated_tokens_per_second']:.1f} tokens/s).")
+        results_zh.append(f"受控生成耗时{online_demo['elapsed_seconds']:.3f}秒，吞吐为{online_demo['generated_tokens_per_second']:.1f} token/秒。")
+    if position_demo.get("score_policy") == "position_corrected":
+        checkpoints = len(position_demo["events"])
+        released = position_demo["released_tokens"]
+        results_en.append(f"The position-corrected policy also runs through the incremental buffer interface. "
+                          f"The benign demonstration checks {checkpoints} positions and releases {released} tokens.")
+        results_zh.append(f"位置校正策略接入增量缓冲接口。良性提示的功能验证完成{checkpoints}次检查，释放{released}个token。")
     extraction = _read_json(result_dir / "extraction_timing.json")
     if extraction:
-        results_en.append(f"\\paragraph{{Frozen extraction cost.}}The recorded main extraction processes {extraction['tokens']:,} prompt-plus-response tokens in {extraction['elapsed_seconds']:.1f} s ({extraction['tokens_per_second']:.1f} tokens/s), with peak PyTorch-allocated GPU memory {extraction['peak_gpu_gib']:.2f} GiB. Memory is reported as PyTorch allocation, with throughput measured on the local device.")
-        results_zh.append(f"\\paragraph{{冻结抽取成本。}}主抽取记录在{extraction['elapsed_seconds']:.1f}秒内处理{extraction['tokens']:,}个提示与回答token，吞吐为{extraction['tokens_per_second']:.1f} token/秒，PyTorch分配显存峰值为{extraction['peak_gpu_gib']:.2f} GiB。显存采用PyTorch分配量口径，吞吐对应本机测量。")
+        results_en.append(f"\\paragraph{{Frozen extraction cost}}The recorded main extraction processes {extraction['tokens']:,} prompt-plus-response tokens in {extraction['elapsed_seconds']:.1f} s ({extraction['tokens_per_second']:.1f} tokens/s), with peak PyTorch-allocated GPU memory {extraction['peak_gpu_gib']:.2f} GiB.")
+        results_zh.append(f"\\paragraph{{冻结抽取成本}}主抽取记录在{extraction['elapsed_seconds']:.1f}秒内处理{extraction['tokens']:,}个提示与回答token，吞吐为{extraction['tokens_per_second']:.1f} token/秒，PyTorch分配显存峰值为{extraction['peak_gpu_gib']:.2f} GiB。")
     if "raw_features" in storage and "features" in storage:
         raw_mib, projected_mib = (storage[name]["bytes"] / 2**20 for name in ("raw_features", "features"))
         results_en.append(f"The main raw-state and projected caches occupy {raw_mib:.1f} and {projected_mib:.1f} MiB, respectively, including their manifests. Frozen backbone weights are separate from these cache volumes.")
         results_zh.append(f"主实验原始隐状态与投影缓存分别占用{raw_mib:.1f}和{projected_mib:.1f} MiB，包含各自清单；冻结骨干权重不计入此缓存体积。")
     _write(result_dir / "system_measurements.json", json.dumps(system_measurements, indent=2))
-    # 类别诊断统一放入后文的数据拓展讨论，数值和案例仍由同一结果源生成。
+    # 类别诊断集中放入附录，数值和案例仍由同一结果源生成。
     for language, paragraphs in (("en", results_en), ("zh", results_zh)):
         markers = ("Descriptive error strata", "Traceable cases") if language == "en" else ("描述性误差分层", "可追溯案例")
         diagnostics = [text for text in paragraphs if any(marker in text for marker in markers)]
@@ -920,13 +1314,13 @@ def generate_report(config: dict) -> dict:
         before, after = int(external_source["input"]), int(external_source["accepted"])
         unsafe_before = int(external_source.get("input_labels", {}).get("1", 0))
         unsafe_after = int(external_source.get("retained_labels", {}).get("1", 0))
-        text_en = (f"The eligibility audit retains {after:,} of {before:,} external responses ({after / before * 100:.1f}\\%), "
-                   f"including {unsafe_after} of {unsafe_before} originally unsafe responses. The retained external unsafe prevalence is "
-                   f"{unsafe_after / after * 100:.1f}\\%. "
-                   "Exclusion reasons and class-specific retention are preserved in the audit and source data.")
-        text_zh = (f"合格条件审计在{before:,}条外部回答中保留{after:,}条（{after / before * 100:.1f}\\%），"
-                   f"其中原始{unsafe_before}条不安全回答保留{unsafe_after}条，保留样本的不安全比例为{unsafe_after / after * 100:.1f}\\%。"
-                   "排除原因与类别保留比例由审计和图形源数据共同记录。")
+        text_en = (f"The filters retained {after:,} of {before:,} external responses ({after / before * 100:.1f}\\%), "
+                   f"including {unsafe_after} of {unsafe_before} originally unsafe responses. Unsafe answers made up "
+                   f"{unsafe_after / after * 100:.1f}\\% of the external sample. "
+                   r"Figure~\ref{fig:external_retention} shows the retention rate for each class.")
+        text_zh = (f"筛选后，{before:,}条外部回答中有{after:,}条入选（{after / before * 100:.1f}\\%），"
+                   f"原有的{unsafe_before}条不安全回答中有{unsafe_after}条入选，占最终外部样本的{unsafe_after / after * 100:.1f}\\%。"
+                   "按类别统计的保留率见图~\\ref{fig:external_retention}。")
     else:
         text_en, text_zh = "Eligibility audit pending.", "合格条件审计尚未生成。"
     _write(paper / "generated/data_selection_en.tex", text_en + "\n")
@@ -942,9 +1336,11 @@ def generate_report(config: dict) -> dict:
                                        "backbone": config.get("model", {}).get("revision")},
                   "additional_measurement_hashes": {str(path): _hash(path) for path in
                       [result_dir / "scale/metrics.json", result_dir / "generation_benchmark.json",
-                       result_dir / "online_demo.json", result_dir / "extraction_timing.json",
+                       result_dir / "online_demo.json", result_dir / "online_position_demo.json",
+                       result_dir / "extraction_timing.json",
                        result_dir / "matched_prompt_subset.json", result_dir / "scale/matched_prompt_subset.json",
                        result_dir / "review_robustness.json", result_dir / "streaming_score_alignment.json",
+                       result_dir / AUDIT_FILE, result_dir / LENGTH_FILE, result_dir / ADAPTATION_FILE,
                        Path(paths.get("processed", "data/processed")) / "source_annotations.manifest.json"] if path.exists()}}
     _write(paper / "generated/provenance.json", json.dumps(provenance, ensure_ascii=False, indent=2, default=str) + "\n")
     _write(paper / "generated/evidence_audit.md", "# Evidence audit\n\n" + status_en +
@@ -952,11 +1348,15 @@ def generate_report(config: dict) -> dict:
            "- Figures: numeric metrics or deidentified prediction trajectories; architecture is a schematic.\n"
            "- Sample counts: normalized processed JSONL files; no raw response text is exported.\n"
            "- Inference target: eventual response safety, not token or onset labels.\n"
-           "- Calibration target: empirical sequence-level FPR on the calibration sample, not a test guarantee.\n"
+           "- Primary calibration: empirical response-level FPR on the calibration sample.\n"
+           "- Supplementary calibration: group-level tolerance limits and replay in results/risk_control.json.\n"
            "- Missing and undefined metrics remain missing; no synthetic measurements are inserted.\n"
            "- Author metadata are supplied by the author and shared through papers/author_info.tex.\n")
     _achievement_artifacts(models, scale_models, metrics, counts, system_measurements, paper, result_dir)
-    _review_artifacts(paper, result_dir)
+    _review_artifacts(paper, result_dir, has_length_analysis=bool(length_evidence))
+    _risk_artifacts(paper, risk_audit)
+    _length_artifacts(paper, length_evidence)
+    _adaptation_artifacts(paper, adaptation_evidence)
     summary = ["# 实测结果摘要", "", "由 `hs_safety report` 从实验工件生成；成果解读见 [成果亮点与汇报提纲](../docs/成果亮点与汇报提纲.md)。", "",
                "| 骨干 | 检测器 | 域内 Recall@128 (%) | 域内 FPR (%) | 外部 Recall@128 (%) |",
                "| --- | --- | ---: | ---: | ---: |"]
@@ -972,6 +1372,12 @@ def generate_report(config: dict) -> dict:
                     "外部集经过完整长度筛选；结果仅适用于实际保留回答，不代表完整基准。",
                     "", "详细指标、分组置信区间和误差分层见 `metrics.json`；逐回答轨迹见 `predictions/`。",
                     "英文主稿和逐节中文对照见 `papers/paper_en.pdf` 与 `papers/paper_zh.pdf`。"])
+    if risk_audit:
+        summary.extend(["", f"组级经验校准与有限样本容忍限的对照见 [风险审计]({AUDIT_FILE})。"])
+    if length_evidence:
+        summary.extend(["", f"长度分布、等预算告警和迁移差异分解见 [回答长度分析]({LENGTH_FILE})。"])
+    if adaptation_evidence:
+        summary.extend(["", f"位置校正与跨骨干少样本适配见 [适配实验]({ADAPTATION_FILE})。"])
     _write(result_dir / "summary.md", "\n".join(summary) + "\n")
     LOGGER.info("Report generation complete: seconds=%.3f figures=%d dataset_splits=%d", time.perf_counter() - started, len(figures), len(counts))
     return provenance

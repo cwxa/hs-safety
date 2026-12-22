@@ -1,0 +1,14 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{Few-shot transfer on external queries. Cells show Recall@128/FPR@128 (\%, means across seeds and splits). Source cutoff retains the original threshold. Other rules use the same target calibration examples.}\label{tab:fewshot_transfer}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}\toprule
+\tablehead{Rule} & \tablehead{0.5B LR} & \tablehead{0.5B GRU} & \tablehead{1.5B LR} & \tablehead{1.5B GRU} \\
+\midrule
+Source cutoff & 23.4/4.9 & 11.9/1.6 & 24.6/3.7 & 16.2/1.4 \\
+Target cutoff & 26.4/5.6 & 31.2/5.9 & 35.9/6.1 & 44.3/6.2 \\
+Position + cutoff & 25.9/5.3 & 29.0/5.8 & 34.2/6.1 & 45.3/6.4 \\
+Zero prior & 29.2/5.0 & 30.1/5.7 & 40.6/6.3 & 43.2/5.7 \\
+Pooled prior & 29.3/4.7 & 30.4/5.6 & 41.0/6.5 & 46.2/6.0 \\
+Episodic prior & 28.2/4.8 & 30.8/5.5 & 42.0/6.6 & 46.6/6.2 \\
+\bottomrule\end{tabular*}
+\end{table}

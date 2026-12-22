@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use this software, please cite this repository and the relevant upstream resources."
 type: software
 title: "HS Safety: Mining Streaming Hidden-State Sequences for Content Safety Detection in Large Language Models"
-version: 0.1.0
-date-released: 2026-11-04
+version: 0.2.0
+date-released: 2026-12-22
 authors:
   - family-names: Chen
     given-names: Weixin

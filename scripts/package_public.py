@@ -19,7 +19,8 @@ ROOT_FILES = {
 SOURCE_DIRS = {"hs_safety", "tests", "scripts", "configs", "docs", ".github", ".githooks"}
 RESULT_FILES = {
     "metrics.json", "metrics.csv", "summary.md", "system_measurements.json",
-    "review_robustness.json", "scale/metrics.json", "scale/metrics.csv",
+    "review_robustness.json", "risk_control.json", "length_analysis.json", "adaptation_study.json",
+    "scale/metrics.json", "scale/metrics.csv",
 }
 PAPER_SUFFIXES = {".tex", ".bib", ".md", ".json", ".csv", ".svg", ".pdf"}
 EXCLUDED_PARTS = {"__pycache__", "qa", ".pytest_cache", ".ruff_cache", ".git"}
@@ -79,7 +80,8 @@ def export_project(root: Path, destination: Path) -> int:
         relative = path.relative_to(root)
         output = destination / relative
         output.parent.mkdir(parents=True, exist_ok=True)
-        if path.suffix in {".pdf"}:
+        # 结果 JSON 的原始摘要同时出现在派生实验和图表中，换行转换会破坏证据关联。
+        if path.suffix == ".pdf" or (relative.parts[0] == "results" and path.suffix == ".json"):
             shutil.copyfile(path, output)
         else:
             # 与仓库.gitattributes保持一致，确保Windows导出与新克隆的哈希相同。
@@ -121,7 +123,9 @@ def finalize_project(root: Path, destination: Path) -> dict:
         if required not in files:
             raise ValueError(f"Public release is incomplete: {required}")
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
-    manifest = {"schema_version": 1, "research_source_commit": revision.stdout.strip(),
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, check=True)
+    manifest = {"schema_version": 1, "research_base_commit": revision.stdout.strip(),
+                "research_workspace_modified": bool(status.stdout),
                 "privacy_policy": "Name and affiliation retained; student ID and private research artifacts omitted.",
                 "files": files}
     (destination / MANIFEST_NAME).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",

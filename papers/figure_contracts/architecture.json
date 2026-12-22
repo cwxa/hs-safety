@@ -1,6 +1,6 @@
 {
   "figure": "architecture",
-  "generated_utc": "2026-11-04T11:22:04.505396+00:00",
+  "generated_utc": "2026-12-22T04:27:02.860106+00:00",
   "core_conclusion": "Training, model selection, calibration and testing are separate stages.",
   "archetype": "single schematic",
   "backend": "Python/matplotlib",
@@ -13,11 +13,11 @@
   "plotted_unit": "as specified in source rows; responses are not independent repeats",
   "variability": "Not applicable: architecture schematic.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
-    7.1,
-    2.5
+    8.65,
+    2.35
   ],
   "alignment": "NOT APPLICABLE: one plot-area axes",
   "final_pdf_QA": "Parent workflow audits final exported PDF"

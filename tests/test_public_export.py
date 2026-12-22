@@ -81,3 +81,16 @@ def test_export_uses_lf_bytes_for_reproducible_clone_hashes(tmp_path, monkeypatc
     destination = tmp_path / "public"
     export_project(root, destination)
     assert (destination / "README.md").read_bytes() == b"first\nsecond\n"
+
+
+def test_export_preserves_referenced_result_bytes(tmp_path, monkeypatch):
+    root = tmp_path / "source"
+    (root / "results/scale").mkdir(parents=True)
+    raw = b'{\r\n  "score": 0.5\r\n}\r\n'
+    (root / "results/scale/metrics.json").write_bytes(raw)
+    monkeypatch.setattr(package_public, "ROOT_FILES", set())
+    monkeypatch.setattr(package_public, "SOURCE_DIRS", set())
+    monkeypatch.setattr(package_public, "RESULT_FILES", {"scale/metrics.json"})
+    destination = tmp_path / "public"
+    export_project(root, destination)
+    assert (destination / "results/scale/metrics.json").read_bytes() == raw

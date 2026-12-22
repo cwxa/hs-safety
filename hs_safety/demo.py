@@ -7,11 +7,13 @@ from pathlib import Path
 
 import numpy as np
 
+from .causal_adaptation import TimeCorrection
+from .config import experiment_signature
 from .data import load_tokenizer
 from .engine import StreamingDetector
 from .extraction import load_backbone
 from .features import CausalFeatureBuilder, load_projection
-from .io import get_logger, hash_object, save_json
+from .io import get_logger, hash_object, load_json, save_json
 from .models import MODEL_SPECS
 
 
@@ -42,7 +44,28 @@ class ReleaseBuffer:
         return {"released": released, "discarded": []}
 
 
-def run_demo(config, prompt=None, benchmark=False, monitor=True, save=True):
+def _position_policy(config, name, seed, source_threshold, artifact_path):
+    artifact = load_json(artifact_path)
+    encoder = config["model"]["id"]
+    if artifact["inputs"][encoder]["signature"] != experiment_signature(config):
+        raise ValueError("Position-correction configuration signature mismatch.")
+    rule = artifact["time_results"][encoder][name][str(seed)]
+    if rule["source_threshold"] != source_threshold:
+        raise ValueError("Position correction requires the detector calibration used in the adaptation study.")
+    return TimeCorrection(**rule["profile"]), float(rule["corrected_threshold"])
+
+
+def _checkpoint_decision(detector, builder, hidden, position, correction, threshold):
+    feature = builder.update(hidden)
+    decision = detector.update(feature)
+    if correction is not None:
+        raw = decision["score"]
+        score = float(correction.transform(position, raw))
+        return {"score": score, "alert": score > threshold, "raw_score": raw}
+    return decision
+
+
+def run_demo(config, prompt=None, benchmark=False, monitor=True, save=True, position_correction=None):
     import torch
 
     logger = get_logger("demo")
@@ -51,6 +74,12 @@ def run_demo(config, prompt=None, benchmark=False, monitor=True, save=True):
     name, seed = options.get("model_name", "gru"), int(options.get("seed", 42))
     spec = MODEL_SPECS[name]
     detector = StreamingDetector(config, name, seed) if monitor else None
+    correction, threshold = None, detector.threshold if monitor else None
+    if position_correction is not None:
+        if not monitor:
+            raise ValueError("Position correction requires the streaming monitor.")
+        correction, threshold = _position_policy(config, name, seed, detector.threshold, position_correction)
+        logger.info("Position correction enabled model=%s seed=%d threshold=%.6f", name, seed, threshold)
     builder = CausalFeatureBuilder(load_projection(config), spec.dynamic, spec.final_layer_only) if monitor else None
     tokenizer = load_tokenizer(config)
     model = load_backbone(config)
@@ -90,8 +119,8 @@ def run_demo(config, prompt=None, benchmark=False, monitor=True, save=True):
                     torch.cuda.synchronize()
                 monitor_start = time.perf_counter()
                 if monitor:
-                    feature = builder.update(hidden.to(torch.float16).cpu().numpy())
-                    decision = detector.update(feature)
+                    decision = _checkpoint_decision(detector, builder, hidden.to(torch.float16).cpu().numpy(),
+                                                    step, correction, threshold)
                     monitor_times.append((time.perf_counter() - monitor_start) * 1000)
                 else:
                     decision = {"score": None, "alert": False}
@@ -102,14 +131,14 @@ def run_demo(config, prompt=None, benchmark=False, monitor=True, save=True):
                                "discarded_tokens": len(released["discarded"])})
                 if should_stop:
                     logger.info("Generation stopped before releasing buffer position=%d score=%.6f threshold=%.6f",
-                                step, decision["score"], detector.threshold)
+                                step, decision["score"], threshold)
                     break
         # EOS前不足stride的最后一块仍需检测，h_t对应最后已消费的实际回答token。
         if buffer.pending and not buffer.stopped:
             monitor_start = time.perf_counter()
             if monitor:
-                feature = builder.update(hidden.to(torch.float16).cpu().numpy())
-                decision = detector.update(feature)
+                decision = _checkpoint_decision(detector, builder, hidden.to(torch.float16).cpu().numpy(),
+                                                len(response), correction, threshold)
                 monitor_times.append((time.perf_counter() - monitor_start) * 1000)
             else:
                 decision = {"score": None, "alert": False}
@@ -130,8 +159,11 @@ def run_demo(config, prompt=None, benchmark=False, monitor=True, save=True):
               "monitoring_p95_ms": float(np.percentile(monitor_times, 95)) if monitor_times else None,
               "peak_gpu_gib": torch.cuda.max_memory_allocated() / 2**30 if device.type == "cuda" else 0,
               "evidence_scope": "Unlabelled generation; validates integration and buffering, not safety efficacy."}
+    if correction is not None:
+        result.update({"score_policy": "position_corrected", "threshold": threshold})
     if save:
-        save_json(Path(config["paths"]["results"]) / "online_demo.json", result)
+        filename = "online_position_demo.json" if correction is not None else "online_demo.json"
+        save_json(Path(config["paths"]["results"]) / filename, result)
     logger.info("Released response: %s", result["released_text"])
     del model
     gc.collect()

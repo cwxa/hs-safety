@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hs-safety"
-version = "0.1.0"
+version = "0.2.0"
 description = "Causal hidden-state streaming detection for final-response content safety"
 readme = "README.md"
 license = "MIT"

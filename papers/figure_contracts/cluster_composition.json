@@ -1,6 +1,6 @@
 {
   "figure": "cluster_composition",
-  "generated_utc": "2026-11-04T11:22:10.890083+00:00",
+  "generated_utc": "2026-12-22T04:27:08.867875+00:00",
   "core_conclusion": "Outcome composition is summarized within train-fitted endpoint clusters, without using labels to fit clusters.",
   "archetype": "single quantitative panel",
   "backend": "Python/matplotlib",
@@ -13,8 +13,8 @@
   "plotted_unit": "cluster composition of retained responses; source data include response and prompt-group counts",
   "variability": "No error bars: descriptive rates, no inferential claim or independent-response assumption.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
     3.45,
     2.4

@@ -3,3 +3,5 @@
 *.png binary
 *.jpg binary
 *.zip binary
+# 审计及图表记录引用原始文件摘要，保留跨平台检出时的字节。
+results/**/*.json -text whitespace=cr-at-eol

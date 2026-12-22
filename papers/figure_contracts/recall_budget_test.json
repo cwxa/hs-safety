@@ -1,6 +1,6 @@
 {
   "figure": "recall_budget_test",
-  "generated_utc": "2026-11-04T11:22:05.619856+00:00",
+  "generated_utc": "2026-12-22T04:27:03.877560+00:00",
   "core_conclusion": "Early recall under each method's frozen sequence-level calibration threshold.",
   "archetype": "single quantitative panel",
   "backend": "Python/matplotlib",
@@ -13,8 +13,8 @@
   "plotted_unit": "as specified in source rows; responses are not independent repeats",
   "variability": "Mean +/- one sample SD across completed seeds; single-seed SD is omitted. No bootstrap band is implied.",
   "multiple_comparison_correction": "None; secondary analyses are exploratory",
-  "font_size_pt": 8,
-  "minimum_source_font_size_pt": 7,
+  "font_size_pt": 9,
+  "minimum_source_font_size_pt": 8.5,
   "figure_size_inches": [
     3.45,
     2.4

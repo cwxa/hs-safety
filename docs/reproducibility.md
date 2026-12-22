@@ -1,5 +1,9 @@
 # 复现指南
 
+## 直接查看论文与结果
+
+运行 `git clone --branch v0.2.0 https://github.com/cwxa/hs-safety.git` 并进入 `hs-safety` 目录。在未改动的克隆中执行 `python scripts/package_public.py --output . --verify` 即可用标准库校验公开清单。阅读[中文论文](../papers/paper_zh.pdf)、[英文论文](../papers/paper_en.pdf)及[三项实验说明](experiments.md)无需下载模型。复编已有图表请在安装 TeX 后使用 `./scripts/build_papers.ps1 -SkipReport`。
+
 ## 1. 环境准备
 
 使用 Python 3.12，在项目根目录建立独立虚拟环境。GPU 版 PyTorch 应与已有 NVIDIA 驱动兼容；本项目开发环境为 PyTorch 2.7.0 + CUDA 12.6。不要在已有环境中无提示替换 GPU PyTorch 为 CPU 版。
@@ -29,10 +33,36 @@ python -m hs_safety calibrate --config configs/main.yaml
 python -m hs_safety evaluate --config configs/main.yaml
 python -m hs_safety demo --config configs/main.yaml
 python -m hs_safety benchmark --config configs/main.yaml
+python -m hs_safety risk-audit --config configs/main.yaml
+python -m hs_safety length-audit --config configs/main.yaml
+python scripts/review_robustness.py
+python scripts/validate_streaming_scores.py
+
+# 跨骨干实验复用主实验划分，先生成第二套轨迹。
+python scripts/download_scale.py --config configs/scale.yaml
+python scripts/precheck_scale.py --run-gpu
+python -m hs_safety extract --config configs/scale.yaml
+python -m hs_safety train --config configs/scale.yaml
+python -m hs_safety calibrate --config configs/scale.yaml
+python -m hs_safety evaluate --config configs/scale.yaml
+python -m hs_safety adaptation-study --config configs/main.yaml --scale-config configs/scale.yaml
+python -m hs_safety demo --position-correction results/adaptation_study.json
 python -m hs_safety report --config configs/main.yaml
 ```
 
 `extract` 一次完成原始检查点提取、PCA 拟合和投影缓存构建。`train` 可用 `--models` 与 `--seeds` 明确限定实验；例如先验证 `--models static_lr gru --seeds 42`，正式结果再运行完整配置。`run` 连续执行准备、提取、训练、校准、评价和报告，不包括资源下载、因果验证与生成演示。
+
+`risk-audit` 读取已有的 calibration、test 和 external 逐回答预测，无需 GPU 或再次训练。默认比较 0.5B 静态探针与动态 GRU，使用配置中的全部种子和 5% 超限概率上限，结果写入 `results/risk_control.json`。报告生成器据此填充双语论文表格。自定义 `--models`、`--seeds` 或超限概率后默认另存为 `risk_control_custom.json`，可用 `--audit-output` 指定其他路径。
+
+```powershell
+python -m hs_safety risk-audit --models static_lr --seeds 42 --violation-probability 0.01 --audit-output .cache/strict-risk-audit.json
+```
+
+`length-audit` 使用原主实验阈值和域内、外部逐回答预测，输出 `results/length_analysis.json`。文件包含长度四分位数、四档长度的逐种子计数、同题长度一致性及按128 token分层的跨来源指标分解。运行后执行 `report` 即可更新双语论文表格。
+
+`adaptation-study` 读取两套骨干已归档的 `dev`、`calibration`、`test` 和 `external` 轨迹，验证回答及问题组对齐，在CPU上运行。它输出 `results/adaptation_study.json`，保存各位置段的校正量、源先验、目标划分摘要、配对区间及两套输入的 SHA-256。`--audit-output` 可另存实验结果。源码重跑使用现有检测器和预测轨迹。
+
+位置校正也可接入缓冲生成，命令为 `python -m hs_safety demo --position-correction results/adaptation_study.json`。增量检查使用当下token位置和已归档的校正阈值，输出 `results/online_position_demo.json`。
 
 | 顺序 | 阶段 | 继续前必须核对 |
 | --- | --- | --- |
@@ -91,9 +121,15 @@ python scripts/verify_papers.py
 
 1.5B 复用主实验已处理样本，避免第二次划分。依次运行 `scripts/download_scale.py`、`scripts/precheck_scale.py --run-gpu`；预检通过后，以 `configs/scale.yaml` 运行 `extract/train/calibrate/evaluate`。禁止对规模配置执行 `prepare` 或 `run`，它们共享主数据目录。
 
-工作分支为 `feature/streaming-hidden-state-safety`，`develop` 用于集成，`main` 保留稳定版本。启用 `git config core.hooksPath .githooks` 可阻止直接向 main 提交。提交遵循 Conventional Commits，合并前检查测试与代码审查；远程仓库建立后由托管平台配置 PR 和分支保护。
+`develop` 用于集成，`main` 保留稳定版本。启用 `git config core.hooksPath .githooks` 可阻止直接向 main 提交。提交遵循 Conventional Commits，合并前检查测试与代码审查；主分支受 GitHub 分支保护。
 
 ## 7. 交付包
+
+课程提交包以 `BDAT-ID-Name.zip` 命名。下列命令收录 A4 双语报告、源码、全部已处理数据、聚合结果和三项补充分析的复算轨迹。
+
+```powershell
+python scripts/package_delivery.py --course --output 'deliverables/BDAT-ID-Name.zip'
+```
 
 `python scripts/package_delivery.py` 将代码、配置、中英文论文、所有实测指标与逐回答分数、已处理划分及轻量检测器权重打包至 `deliverables/hs_safety_research.zip`。清单包含逐文件 SHA-256、代码提交号、测试与图表检查摘要，压缩包完成后执行 CRC 检查并保存整包校验值。执行前需要 `results/test_report.xml`、`papers/qa/paper_audit.json` 及最终图表审查记录；可通过 `pytest --junitxml=results/test_report.xml` 和上述 PDF 检查入口生成对应工件。
 

@@ -10,6 +10,7 @@ import time
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 
@@ -36,13 +37,22 @@ def hash_file(path):
     return digest.hexdigest()
 
 
-def save_json(path, value):
+def save_json(path, value, *, newline=None):
     """先写临时文件，再原子替换，避免中断留下半个清单。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=_json_default, allow_nan=False), encoding="utf-8")
-    os.replace(temp, path)
+    payload = json.dumps(value, ensure_ascii=False, indent=2, default=_json_default, allow_nan=False)
+    # 同一目标的并行写入使用独立临时文件，读者只能看到完整的清单。
+    temp = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", newline=newline, dir=path.parent,
+                                prefix=f".{path.name}.", suffix=".tmp", delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(payload)
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def load_json(path):

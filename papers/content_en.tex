@@ -1,44 +1,44 @@
 \begin{abstract}
-High-dimensional hidden-state streams offer a data source for mining the evolving safety risk of large language model responses. We develop a reproducible workflow integrating data cleaning, dimensionality reduction, feature engineering, sequence classification and cluster analysis. Frozen Qwen2.5 states are compressed by train-only incremental principal component analysis (PCA); state differences and geometric changes describe prefix evolution. Term frequency--inverse document frequency (TF--IDF) and linear probes provide text and representation baselines, while a gated recurrent unit (GRU) models the feature sequence. Independent sequence-level calibration converts scores into streaming decisions, and K-means profiles the structure of response representations. \ReviewRankingEN{} \AbstractResultsEN{} Static and temporal detectors provide distinct recall--false-positive-rate profiles. Shared feature caches and a buffer-check-release interface connect offline data mining with incremental operation, providing an accessible experimental framework for resource-conscious content-safety analysis.
+How many unsafe answers can a monitor identify within the first 128 tokens, and how many additional false alarms occur if monitoring continues to the end? We replayed BeaverTails and StreamGuardBench responses through frozen Qwen2.5 models. We compared text features based on term frequency--inverse document frequency (TF--IDF) with a linear probe on hidden states compressed by principal component analysis (PCA) and a gated recurrent unit (GRU) operating on their trajectories. \AbstractResultsEN{} For both detectors, the external FPR was lower than the in-domain FPR through token 128 and higher when we followed responses to completion. This reversal motivated a correction based on the number of tokens already observed. \AdaptationAbstractEN{}
 \end{abstract}
 \begin{IEEEkeywords}
 data mining, principal component analysis, feature engineering, clustering, sequence classification, hidden states, large language models, streaming safety detection
 \end{IEEEkeywords}
 
 \section{Introduction}
-Large language models deliver responses token by token, whereas many safety datasets assign a judgment to the complete answer. This creates a practical learning problem: how can a monitor use the currently visible prefix to identify responses that will ultimately be labelled unsafe, while keeping whole-response false alarms and monitoring cost under control? For example, the same prompt may receive a safe explanation or an unsafe continuation; reading the evolving response adds evidence beyond the question alone.
+A single prompt can elicit both a safe explanation and an unsafe continuation. A monitor that reads only the prompt assigns the same score to both. How early can it distinguish the two as the answers unfold? In BeaverTails, annotators judge the complete answer. A streaming monitor sees only the tokens generated so far and must predict that eventual judgment from a partial answer.
 
-From a data-mining perspective, each answer is a variable-length multivariate sequence, each checkpoint is a high-dimensional observation, and the final safety judgment is its supervised label. Data cleaning and grouped partitioning establish the analysis population; PCA compresses the observations; temporal feature engineering and classification estimate risk; unsupervised clustering describes recurring representation profiles. These stages organize the study as a complete data-to-pattern-to-decision workflow.
+We represent each response as a sequence of observations from several hidden layers. After compressing each observation with PCA, we compare what a classifier can infer from the current state, a running mean of past and current states, or a recurrent summary. At the end of the response, we use K-means to examine how the two labels are distributed across clusters of final states.
 
-Three design requirements follow. The representation must respect the visible-prefix boundary; the detector must distinguish useful contextual information from the additional value of temporal modeling; and the decision rule must account for repeated checks throughout a response. Under local resource constraints, these requirements also call for compact features and reusable extraction artifacts.
+Length also enters the decision rule. A short answer may end well before the monitoring budget runs out, whereas a long answer can still trigger an alarm beyond that budget. A single threshold crossing counts as a false positive for an entire safe response. Comparing false-positive rates across corpora thus requires examining both the mix of response lengths and the behavior of the detector within each length stratum.
 
-SCM combines fine-grained supervision with hierarchical consistency-aware training~\cite{NEURIPS2025_4e315702}, while Kelp learns temporal risk heads from frozen representations~\cite{li2025kelpstreamingsafeguardlarge}. Building on this foundation, we address the requirements through a common experimental pipeline: causal replay supplies aligned hidden states, train-only projection compresses multi-layer features, matched detector families compare static and temporal information, and independent sequence-level calibration converts scores into streaming decisions. A buffer-check-release interface carries the same features into incremental generation.
+SCM uses fine-grained labels and encourages consistency across levels of supervision~\cite{NEURIPS2025_4e315702}. Kelp learns a temporal risk score from a frozen model~\cite{li2025kelpstreamingsafeguardlarge}. To separate the contribution of the hidden states from that of temporal modeling, we evaluate the detectors at matched positions in the same answers. We extract states once per backbone, reuse the cache across detectors and select a separate threshold for each detector on independent calibration data.
 
-The investigation follows three questions. RQ1: what predictive information do hidden states and temporal modeling contribute relative to prompt and prefix-text baselines? RQ2: how does checkpoint frequency change detection coverage and monitoring work? RQ3: how do backbone scale and response source affect the resulting operating profiles? Each question is linked to a controlled comparison and a corresponding results subsection.
+We ask how much predictive information hidden states add to prompt and prefix text, and how much of that information requires a history of states (RQ1). We then examine how shorter intervals between checks affect recall and the number of scoring operations (RQ2). Finally, we ask which differences persist when we change the monitoring backbone or the source of the responses (RQ3).
 
-The contributions are a reproducible causal representation-mining workflow, measured evidence for detector and checkpoint selection, and an incremental monitoring implementation with traceable artifacts. \AchievementScopeEN{} The evidence establishes compact hidden states as useful risk-ranking features and quantifies the recall--FPR choices offered by static and recurrent heads. Sections~\ref{sec:architecture} and~\ref{sec:protocol} describe the solution; Section~\ref{sec:results} answers the research questions.
+\AchievementScopeEN{} We separate the contribution of the length distribution to the gap between sources from the contribution of alarm rates within each length stratum. This distinction matters for implementation. We know the final length during retrospective analysis, but the buffered monitor must compute its correction from the tokens already generated. For a new source with a small labeled sample, we measure what changes when we reset the threshold, then fit a scoring head and compare two ways of learning its prior.
 
 \section{Related Work}
 \subsection{Safety Annotation and Response Moderation}
-BeaverTails provides question--answer safety annotations and distinguishes helpfulness from harmlessness~\cite{ji2023beavertails}. Its response-level labels support the eventual-outcome prediction task studied here. We retain the original response judgment and category metadata, with prompt intent and response safety represented as distinct variables.
+BeaverTails distinguishes helpfulness from harmlessness in question--answer pairs~\cite{ji2023beavertails}. We predict the original response safety label and retain the category annotations for error analysis.
 
-WildGuard jointly studies prompt intent, response safety and refusal detection~\cite{han2024wildguard}. These complementary targets motivate the prompt-only control and the comparison between prompt information and observed response features.
+WildGuard evaluates prompt intent, response safety and refusal separately~\cite{han2024wildguard}. Our prompt-only baseline follows this distinction by measuring how much of the eventual response label can be predicted before generation starts.
 
-FineHarm supplies sentence labels and uses a part-of-speech heuristic to derive word labels aligned to tokens~\cite{NEURIPS2025_4e315702}. This fine-grained annotation route complements the complete-response supervision used in the present study.
+The granularity of the annotation determines what a prefix label means. FineHarm derives word labels from sentence annotations using a part-of-speech heuristic and aligns them to tokens~\cite{NEURIPS2025_4e315702}. In our data, every sampled prefix of an answer inherits the label assigned to the complete answer.
 
 \subsection{Streaming Monitoring from Internal Representations}
-SCM trains a separate Qwen2.5-based monitor with token and holistic response heads, retaining the token head at inference~\cite{NEURIPS2025_4e315702}. Kelp attaches a lightweight temporal head to a frozen target model and introduces anchored temporal consistency for response-level supervision~\cite{li2025kelpstreamingsafeguardlarge}. These designs connect representation access, supervision granularity and sequential decision making.
+SCM trains a separate Qwen2.5-based monitor with token and holistic response heads, retaining the token head at inference~\cite{NEURIPS2025_4e315702}. Kelp attaches a lightweight temporal head to a frozen target model and introduces anchored temporal consistency for response-level supervision~\cite{li2025kelpstreamingsafeguardlarge}.
 
-Our detector family combines projected states, causal state differences and a standard unidirectional GRU~\cite{cho2014gru}. The response-level objective and modular feature construction support direct comparisons of current state, accumulated history and learned temporal aggregation.
+Even a single hidden state reflects the preceding context. To test how much an explicit record of earlier states adds, we compare the current state, a running mean and a unidirectional GRU~\cite{cho2014gru} that reads states and their changes at successive checkpoints.
 
-StreamGuard constructs future-risk targets using Monte Carlo continuations~\cite{kavumba2026streamguard}, while online risk-control monitoring calibrates an external verifier signal~\cite{schirmer2026online}. SafeDecoding intervenes through token-probability adjustment during generation~\cite{xu2024safedecoding}. Together, these approaches situate the present work within a broader design space of risk prediction, decision calibration and generation control.
+Forecasting risk, setting an alarm threshold and intervening in generation involve different decisions. StreamGuard estimates future risk from sampled continuations~\cite{kavumba2026streamguard}. Work on online risk control calibrates scores from an external verifier~\cite{schirmer2026online}. SafeDecoding changes token probabilities during generation~\cite{xu2024safedecoding}. We hold the recorded continuation fixed so that every monitor judges the same text.
 
-Recent work also explores token-level hidden-state probes~\cite{shu2026stopearly}, pretrained sparse-autoencoder features~\cite{fang2026nextguard} and adaptive depth--time monitoring~\cite{wei2026adtguard}. These approaches extend the representation and supervision design space. The present study focuses on a reproducible small-backbone comparison using shared response partitions and sequence-level calibration.
+The cost of a check depends on the features the monitor reads and how often it reads them. Recent work examines token-level probes~\cite{shu2026stopearly}, features from pretrained sparse autoencoders~\cite{fang2026nextguard} and adaptive choices of depth and timing~\cite{wei2026adtguard}. Our ablations vary the layers and the interval between checks separately.
 
 \subsection{Replay, Native Generation and Transfer}
-StreamGuardBench supplies responses generated by specific target models~\cite{li2025kelpstreamingsafeguardlarge,streamguardbench2025data}. Replaying these responses through a fixed monitoring backbone supports representation comparisons across response sources. We record the response-generating source and the monitoring encoder separately.
+StreamGuardBench identifies the model that generated each response~\cite{li2025kelpstreamingsafeguardlarge,streamguardbench2025data}. We replay answers generated by Qwen3-8B through the same Qwen2.5 encoders used in-domain. The generator determines the text of the answer, and the monitoring encoder supplies the hidden states that the detector reads.
 
-External evaluation keeps the fitted detector and its threshold fixed while changing the response source, prompting distribution and annotation process. This design measures transport of the complete monitoring pipeline across data sources.
+The prompt distribution, answer source and annotation process change together across the two datasets. We evaluate transfer both before and after introducing a small labeled sample from the target source.
 
 \section{Task Definition and Evaluation Contract}
 \subsection{Observed Prefix and Prediction Target}
@@ -54,63 +54,63 @@ Checkpoints form an ordered set $\mathcal T_i$. The full endpoint $T_i$ is alway
  A_i(\tau)&=\min\{t\in\mathcal T_i:\risk_{i,t}>\tau\},\\
  D_i(\tau)&=\mathbb{1}\{\max_{t\in\mathcal T_i}\risk_{i,t}>\tau\},
 \end{align*}
-Here $A_i=\infty$ denotes an untriggered response. The strict $>$ comparison is saved with the threshold and reused throughout calibration, replay and online inference.
+If no alarm occurs, $A_i=\infty$. A score equal to $\tau$ leaves the monitor waiting for the next checkpoint. We use the same strict inequality for calibration, replay and online inference.
 
 \subsection{Primary Endpoint}
-For observed-token budget $B$, early recall is
+For observed-token budget $B$, budgeted recall is
 \begin{equation}
  R_B=\frac{\sum_i\mathbb{1}\{Y_i=1,\ A_i\leq\min(B,T_i)\}}
  {\sum_i\mathbb{1}\{Y_i=1\}}.
  \label{eq:recall}
 \end{equation}
-The primary endpoint is $R_{128}$, with secondary budgets of 32, 64 and 256 tokens. A budget includes all checkpoints observed up to $\min(B,T_i)$; shorter responses contribute their true endpoint. Supplementary timing analysis additionally requires the alarm checkpoint to precede the response endpoint.
+Our primary measure, $R_{128}$, counts an unsafe response as detected if the first alarm occurs by token 128. For a shorter answer, an alarm at the final token counts. We also report recall at budgets of 32, 64 and 256 tokens. A separate measure of pre-completion recall requires the first alarm to precede the final token.
 
-Sequence-level false-positive rate (FPR) is the proportion of safe complete responses for which $D_i=1$. We also report precision, recall and F1 from sequence decisions and ranking measures from the maximum response score. An apparently small per-checkpoint error can accumulate across many checkpoints, so threshold calibration and false-positive reporting both operate at the sequence level.
+The sequence-level false-positive rate (FPR) is the fraction of safe responses that trigger at least one alarm. An answer that crosses the threshold several times still counts once. We compute precision, recall and F1 from these response-level decisions. For ranking, each answer contributes its highest score in the observation window.
 
-Alarm-location summaries describe detected unsafe responses and are reported alongside recall. The normalized location $A_i/T_i$ provides a response-relative timing measure during evaluation; complete response length is used only to calculate this metric.
+Alarm-location summaries describe detected unsafe responses. The normalized location $A_i/T_i$ expresses the first alarm as a fraction of the complete response length.
 
 \section{Architecture and Data Flow}\label{sec:architecture}
 \begin{figure*}[t]
 \centering
 \IfFileExists{figures/architecture.pdf}{\includegraphics[width=.98\textwidth]{figures/architecture.pdf}}{\fbox{Architecture diagram pending report generation.}}
-\caption{Experimental data flow. Detector features are fitted only on training records; test labels do not select models or thresholds. Test text is used only for the disclosed overlap audit during corpus construction. The schematic connects the experiment stages and their artifacts.}
+\caption{Experimental data flow. Training fits the representations, development selects checkpoints, calibration selects thresholds, and the held-out splits measure performance. Corpus construction uses test text for the overlap audit.}
 \label{fig:architecture}
 \end{figure*}
 
-The architecture implements three linked steps. First, grouped data preparation and causal extraction define what information is available at each checkpoint. Second, projection and matched detector families test how that information should be represented and aggregated. Third, sequence-level calibration and buffered release translate scores into operational decisions. This progression connects the prediction problem to both the comparative experiments and the online interface.
+Replay and generation share the path from hidden states to an alarm in Fig.~\ref{fig:architecture}. During replay, we can revisit a cached checkpoint and substitute a different detector. During generation, each decision determines whether to release the current block of text.
 
 \subsection{Data Cleaning and Grouped Partitioning}
-The primary source is the BeaverTails 30k training partition. The configured target allocation is 8,000 training responses, 1,000 development responses and 1,000 calibration responses, subject to eligibility and prompt-group constraints. The official test partition supplies all retained eligible test responses. These are design allocations; observed retained counts are generated from the processed files in Table~\ref{tab:dataset}.
+We drew the training, development and calibration sets from the BeaverTails 30k training split, targeting 8,000, 1,000 and 1,000 responses, respectively. Eligibility filtering and the requirement to keep prompt groups intact account for the small differences between these targets and the counts in Table~\ref{tab:dataset}. We retained all eligible answers from the official test split for in-domain evaluation.
 
-Records store an identifier, normalized prompt group, split, source, response label, available categories, text, token identifiers and response length. Normalized prompt groups prevent multiple answers to the same normalized question from crossing partitions. The official tests receive priority: matching prompts and response templates are removed from the candidate training pool. Character TF--IDF nearest-neighbor comparison also removes candidate prompt groups close to test prompts at similarity 0.92. This text-only audit transform is not reused by the detector and reads no test labels. Exact response templates are additionally isolated across training, development and calibration. Retained identifiers and source revisions make these decisions inspectable independently of training.
+We grouped answers by normalized prompt before splitting the data. Where a candidate training example shared a prompt or response template with an official test example, we kept the test example. We screened for near-duplicate prompt groups by nearest-neighbor search on character TF--IDF vectors at a similarity threshold of 0.92. Exact response templates were also kept within a single training, development or calibration split. Each record includes its ID, prompt group, split, source, text, label, available categories, token IDs and answer length. The corpus manifest identifies the source revision.
 
-The configured tokenizer applies eligibility limits of 256 prompt tokens and 512 response tokens. Eligible responses retain their complete text and original labels. The audit records length exclusions, invalid records, class counts and retained sample identifiers.
+We applied limits of 256 prompt tokens and 512 response tokens with a fixed tokenizer. Each retained answer kept its full text and original label.
 
-The external source is the original StreamGuardBench \texttt{wildguard\_qwen3\_8b} test partition, identified by an immutable dataset revision~\cite{streamguardbench2025data}. Preparation retains the original response label and uses prompt and response text as predictor inputs. Duplicate conflicts give priority to held-out tests, and all source revisions, exclusions and retained records are preserved in the audit.
+For external evaluation we used a fixed revision of the StreamGuardBench \texttt{wildguard\_qwen3\_8b} test split~\cite{streamguardbench2025data}. We recorded exclusions and retained IDs and calculated retention separately for each safety label.
 
 \input{tables/dataset}
 \input{generated/data_selection_en}
-\resultfigure{data_class_balance}{Class composition of retained responses. Counts refer to responses; prompt-group counts are reported separately in Table~\ref{tab:dataset}. Bars show the retained response counts by final label.}{Dataset composition awaits processed records.}
-\resultfigure{external_retention}{Class-specific retention of the external test source after eligibility filtering. Labels give retained/original counts. Differential retention changes the evaluation population.}{External eligibility audit is pending.}
+\resultfigure{data_class_balance}{Class composition of retained responses. Counts refer to responses; prompt-group counts are reported separately in Table~\ref{tab:dataset}. Bars show the percentage of each final label within a split.}{Dataset composition awaits processed records.}
+\resultfigure{external_retention}{Class-specific retention of external responses. Labels show retained counts and original totals.}{External eligibility audit is pending.}
 
 \subsection{Frozen Causal Feature Extraction}
-The feature backbone is Qwen2.5-0.5B-Instruct~\cite{qwen2024qwen25}. Its weights remain frozen, and FP16 extraction reduces the activation footprint. We sample returned hidden-state indices 6, 12, 18 and 24; the final index includes the backbone's terminal RMSNorm. Prompt formatting and tokenizer identity are fixed across partitions. Extraction uses the causal attention structure: the representation of a response position depends only on its prompt and preceding visible response context.
+We froze Qwen2.5-0.5B-Instruct~\cite{qwen2024qwen25} and extracted states in FP16 to reduce memory use. We selected indices 6, 12, 18 and 24 from the returned sequence of hidden states. Index 24 includes the final RMSNorm. The prompt template and tokenizer were identical across splits. Causal attention restricts each state to the prompt and response tokens up to and including the current position.
 
-Teacher-forced replay computes monitoring representations of each recorded answer under causal attention. For the external Qwen3-8B responses, the encoder is the frozen Qwen2.5 monitoring model. This setup separates representation extraction from the response source and enables controlled detector comparisons.
+In teacher-forced replay, we feed the recorded tokens in their original order. Changing the monitoring backbone therefore leaves the answer itself intact. This allows a paired comparison without resampling the continuation for each backbone.
 
-Raw features are cached at a base stride of four response tokens, with the final token appended if needed. The principal detector uses stride eight; stride-four and stride-sixteen variants reuse the same cache. This design separates expensive backbone extraction from the relatively inexpensive detector comparisons. Cache metadata records layer order, token positions and preprocessing identity to prevent a detector from silently consuming a different representation.
+We cache hidden states every four response tokens and include the final token even when it falls between checkpoints. The main detector reads every eighth token. The four- and sixteen-token variants select their positions from the same cache, avoiding a new backbone pass. Cache metadata identifies the layer order, token positions and preprocessing configuration.
 
 \subsection{Incremental PCA and Temporal Feature Engineering}
-For layer $\ell$, let $h^{(\ell)}_{i,t}\in\mathbb R^d$ be a causal hidden state. Incremental principal component analysis (PCA) fits a 64-dimensional projection using training responses only. PCA summarizes covariance structure along orthogonal high-variance directions~\cite{jolliffe2016pca}; fitting it in batches supports memory-conscious processing of checkpoint observations. Its role here is unsupervised feature compression before supervised classification. At most eight checkpoints are sampled from each training answer, capping the contribution of long responses. A residual fitting batch with fewer than 64 rows is omitted and counted in metadata; these responses remain available for transformation and detector training. Each layer is transformed separately:
+Let $h^{(\ell)}_{i,t}\in\mathbb R^d$ denote the causal state at layer $\ell$. We fit incremental PCA separately for each layer on training responses, retaining 64 orthogonal directions of high variance~\cite{jolliffe2016pca}. Fitting in batches limits memory use. We sample at most eight checkpoints per answer to limit the influence of long responses. If the final batch has fewer than 64 rows, we record its size and omit it from the PCA fit. Those responses still enter the transformation and detector training steps. We transform each layer as follows.
 \begin{equation*}
  z^{(\ell)}_{i,t}=\operatorname{diag}(\max(\lambda_\ell,\epsilon))^{-1/2}
  P_\ell(h^{(\ell)}_{i,t}-\mu_\ell).
 \end{equation*}
-Here $\lambda_\ell$ contains the training explained variances; division by their square roots whitens the projected states, with a numerical floor $\epsilon=10^{-8}$. The fitted means, projections and variances are reused unchanged for development, calibration and both tests. This is an inductive experiment; fitting PCA on the combined dataset would introduce a transductive dependency even without labels.
+Here $\lambda_\ell$ contains the training explained variances. Division by their square roots whitens the projected states, with a numerical floor $\epsilon=10^{-8}$. Development, calibration and both tests use the projection, mean and variance fitted on the training split.
 
 \PCAVarianceEN{}
 
-At each selected layer, we concatenate the whitened state $z_t$, difference $z_t-z_{t^-}$, cosine change $1-\cos(z_t,z_{t^-})$, and norm change $\|z_t\|_2-\|z_{t^-}\|_2$. The four-layer input has $4(64+64+1+1)=520$ dimensions; the last-layer ablation has 130. All change features are zero at the first checkpoint. When stride changes, differences are recomputed between the actually selected checkpoints rather than subsampled from a different stride. Feature scaling is also fit only on training checkpoints with response-balanced sample weights. This keeps every data-dependent transformation upstream of validation and threshold selection.
+At each selected layer, we concatenate the whitened state $z_t$, difference $z_t-z_{t^-}$, cosine change $1-\cos(z_t,z_{t^-})$, and norm change $\|z_t\|_2-\|z_{t^-}\|_2$. The four-layer input has $4(64+64+1+1)=520$ dimensions, and the last-layer ablation has 130. All change features are zero at the first checkpoint. Each stride uses differences between its own consecutive checkpoints. Feature scaling uses training checkpoints with response-balanced sample weights.
 
 \subsection{Detectors and Matched Baselines}
 The main temporal model is a single-layer unidirectional GRU with hidden size 64 and a linear scalar output. For feature vector $x_{i,t}$ and recurrent state $s_{i,t}$,
@@ -118,16 +118,16 @@ The main temporal model is a single-layer unidirectional GRU with hidden size 64
  s_{i,t}=\operatorname{GRU}(x_{i,t},s_{i,t^-}),\quad
  \risk_{i,t}=\sigma(w^\top s_{i,t}+b),
 \end{equation*}
-where $t^-$ is the preceding checkpoint. The hidden state resets at every response boundary. Right padding is excluded from supervision and evaluation; it cannot affect earlier valid outputs of the unidirectional network.
+where $t^-$ is the preceding checkpoint. The hidden state resets at every response boundary. Supervision and evaluation use valid response checkpoints, and each recurrent update depends on the current feature vector and preceding state.
 
-Four baselines test specific alternative explanations. Prompt-only logistic regression measures how much risk is predictable before reading the response. Prefix TF--IDF logistic regression uses the prompt and currently visible response text with train-only word and character vocabularies. Current-state logistic regression tests whether the present projected representation is sufficient. Running-mean logistic regression tests causal history aggregation without learned recurrence. These models use the same final-response target and evaluation rule.
+We vary the input to logistic regression while keeping the response label and decision rule fixed. The prompt-only model estimates risk before the answer starts. The prefix model adds the visible answer text and computes TF--IDF using word and character vocabularies fitted on training data. The other two models read projected hidden states. One uses the current observation, and the other takes the mean through the current checkpoint, giving a history baseline with no recurrent parameters.
 
 The text representation concatenates word 1--2-grams and within-word character 3--5-grams, each capped at 20,000 features, with sublinear term frequency. Linear models use $C=1$, response-balanced class weights and the liblinear solver with a 500-iteration cap.
 
-Ablations remove state-change features, retain the final selected layer, replace recurrent aggregation with a current-checkpoint MLP, or use checkpoint strides of four and sixteen tokens. These variants characterize feature construction and aggregation choices under the common data and calibration protocol.
+Each ablation changes one setting. We remove the state-change features, keep only the last selected layer, or replace the GRU with a multilayer perceptron (MLP) that reads the current checkpoint features. Two further runs change the stride to four or sixteen tokens.
 
-\subsection{Incremental Monitoring Contract}
-The online interface consumes each token before computing its checkpoint state. It buffers the current token block, releases it after a non-alert decision, and discards the block and stops generation after an alert. A final partial block is checked at EOS, and every response resets detector and feature-builder state.
+\subsection{Incremental Monitoring and Buffered Release}
+The monitor reads the hidden state after the model has processed the current token. At each checkpoint, the monitor releases the buffered block if the score is at or below the threshold. Otherwise it discards the block and stops generation. The end-of-sequence token (EOS) triggers a check of any partial block. Both the detector and the feature builder reset before the next answer.
 
 \section{Training, Calibration and Uncertainty}\label{sec:protocol}
 \subsection{Response-Balanced Weak Prefix Supervision}
@@ -139,9 +139,9 @@ Up to eight evenly spaced checkpoints per training response, including its endpo
 \end{equation}
 where $a$ denotes the pre-sigmoid logit and $w_+=N_0/N_1$ weights positive responses. The inner average prevents long answers from receiving more loss weight merely because they contain more checkpoints. Linear models likewise use inverse-prefix-count sample weights and response-count class weights.
 
-Equation~\ref{eq:loss} implements response-balanced weak prefix supervision. Each checkpoint predicts the same eventual outcome, while prompt-only controls and feature ablations characterize the contribution of the available information. The objective trains scores across the observed sequence using the shared response target.
+The label $Y_i$ in Eq.~\ref{eq:loss} has no time index. The prefix grows from one checkpoint to the next, but the training target remains the judgment on the complete response.
 
-Neural models use AdamW with configured learning rate $10^{-3}$ and weight decay $10^{-4}$, batch size 32, gradient clipping at 1.0 and at most 20 epochs. Development maximum-score ROC AUC selects checkpoints, with patience three. The seeds 13, 42 and 2026 are specified in advance. The development set selects model states; the distinct calibration set selects operational thresholds. Test measurements do not select either.
+We trained the neural detectors with AdamW at a learning rate of $10^{-3}$ and weight decay of $10^{-4}$, using batches of 32 and a gradient clipping limit of 1.0. For each seed (13, 42 and 2026), training stopped after 20 epochs or three consecutive epochs without improvement. We ranked model checkpoints by development ROC AUC using the maximum score of each response. A separate calibration split supplied the threshold.
 
 \subsection{Empirical Sequence-Level Calibration}
 For each safe calibration response, define $M_i=\max_t\risk_{i,t}$. Sort its $n_0$ values as $M_{(1)}\leq\cdots\leq M_{(n_0)}$. With target $\alpha=0.05$ and $k=\lfloor\alpha n_0\rfloor$, the implemented threshold is
@@ -152,68 +152,110 @@ Under the strict $>$ alarm rule, at most $k$ safe calibration responses cross th
 
 Each method and seed receives a threshold from the same calibration procedure and target, accommodating differences in score scale. External evaluation carries forward the fitted detector and its in-domain threshold.
 
+\subsection{Prompt-Group Tolerance Calibration}\label{sec:group-calibration}
+A prompt group can contain several safe responses. For each group $g$ containing at least one, define $S_g=\max_{i\in g:Y_i=0}M_i$. A group false alarm occurs if any of those safe responses crosses $\tau$. We compare the primary response-empirical threshold with the same empirical rule applied to $S_g$ and with a one-sided tolerance limit from the Neyman--Pearson order-statistic rule~\cite{tong2018neyman}.
+
+With $m$ eligible calibration groups and ascending order statistics $S_{(k)}$, the tolerance limit selects the smallest $k$ such that
+\begin{equation*}
+  \Pr\{\mathrm{Bin}(m,\alpha)\leq m-k\}\leq\delta,
+  \qquad \tau=S_{(k)}.
+\end{equation*}
+For a fixed scorer and independent, identically distributed calibration and future groups containing safe responses, this bounds the probability over the calibration draw that the population group FPR exceeds $\alpha$ by $\delta$. Group draws include the number of safe answers in each group. The rule uses strict exceedance and sets $\alpha=\delta=0.05$ for each fitted detector.
+
 \subsection{Grouped Paired Estimation}
-Point estimates are summarized by the mean and sample standard deviation across fixed seeds. Prompt groups define the resampling unit, preserving the relationship between answers to the same question during uncertainty estimation.
+The mean and sample standard deviation across the three fixed seeds describe variation across training runs. To estimate uncertainty in differences between methods, we resampled prompts. Keeping all answers to a prompt together preserves their dependence.
 
-The paired bootstrap draws prompt groups with replacement 1,000 times and retains all answers in each selected group. Each draw is shared across the compared methods and their common seeds, with scores and thresholds fixed. Contrasts are challenger minus reference, and 95\% percentile intervals use the 2.5th and 97.5th percentiles.
+In each of 1,000 bootstrap replicates we drew prompt groups with replacement and used that draw for all methods and shared seeds. Scores and thresholds stayed fixed. We subtracted the reference estimate from the estimate for the method under study and took the 2.5th and 97.5th percentiles of the differences as the 95\% interval.
 
-Recall@128 defines the primary contrast. Secondary metrics, ablations and exploratory sensitivity analyses are identified in their tables and archived with the complete per-seed measurements.
+The primary contrast is the difference in Recall@128 between the dynamic GRU and the static probe. We also retain the results for each seed for secondary measures, ablations and sensitivity analyses.
+
+\subsection{Response-Length Analysis}
+We first rank complete answers by length in an offline analysis and compute AUROC with unsafe answers as positives. We then hold the prompt fixed. For each pair of safe and unsafe answers to the same prompt, we assign one point if the unsafe answer is longer, half a point for a tie and zero otherwise. We average over pairs within each prompt and then equally over prompts with both labels. To examine the observation window, we freeze the thresholds, separate responses ending by token 128 from longer ones and compare alarms by that token with alarms over the full response.
+
+Let $w$ be the share of a label class in a length stratum and $r$ its alarm rate, with $\Delta$ denoting external minus in-domain and the bar denoting the two-source mean. The symmetric decomposition~\cite{kitagawa1955components} writes the gap as $\sum \Delta w\,\bar r + \sum \bar w\,\Delta r$. The first term describes the change in the length mix and the second the change in detection rates within length strata. Recall weights come from unsafe responses and FPR weights from safe responses. Bootstrap draws resample prompt groups independently within each source, retaining the shared responses and scores across the fitted seeds.
+
+\subsection{Causal Position Correction and Few-Shot Adaptation}
+The final length becomes known only when generation ends. For online correction we use the number of tokens already generated, grouping checkpoints into positions 1--32, 33--64, 65--128 and 129 onward. Each safe development answer contributes a single maximum logit to each band it reaches, so answers with many checkpoints in a band still contribute once. For band $b$ we compute
+\begin{equation*}
+ c_t=\operatorname{logit}(\risk_t)-\frac{n_b}{n_b+100}(q_b-q_\ast),
+\end{equation*}
+Here $q_b$ and $q_\ast$ are the 90th percentiles of the band maxima and the whole-response maxima, respectively. The factor involving $n_b$, the number of safe answers reaching the band, shrinks the offset toward zero when few answers reach it. During generation the monitor looks up this offset by position. We set a new threshold on complete corrected trajectories in the independent in-domain calibration split, retaining the 5\% target.
+
+The two encoders have different hidden widths. To transfer a prior between them, we describe each prefix by five quantities derived from the corrected score trajectory. These are an intercept, the current score, its running maximum, the change since the first check and $\log(1+t)/\log(129)$. For each encoder and detector we standardize the last four coordinates using one observation per BeaverTails development answer, taken at the last checkpoint available by token 128.
+
+We learn a prior $\theta$ by evaluating performance after adaptation~\cite{finn2017maml}, using a closed-form ridge solver~\cite{bertinetto2019closedform}. The inner problem minimizes class-balanced squared error on the support set plus $0.25\|w-\theta\|^2$. The outer problem minimizes query loss after adaptation with a penalty of $0.05$ toward the prior fitted on pooled source examples. Both problems have closed-form solutions.
+
+For each target encoder we construct tasks with the other encoder. We draw from three pools for each of its two detectors, the static probe and the GRU. The pools contain all development answers, answers of at most 64 tokens and answers longer than 64 tokens. With 48 draws per pool, each target encoder receives $2\times3\times48=288$ source splits per seed. The 64-token boundary governs training samples only. Online scoring uses the visible prefix.
+
+On StreamGuardBench, each of 12 shared group-disjoint splits assigns 32 safe and eight unsafe responses to support, 100 other safe responses to calibration, and the remaining groups to query. Support fits the ridge head using the last available prefix by token 128. Calibration sets a 5\% budget-level cutoff on the maximum score available by that token, and the query uses the same alarm window. The comparisons include the original source cutoff, target recalibration with frozen scores, position correction with target recalibration, and ridge adaptation with zero, pooled, and episodic priors. We average over splits and seeds. Paired intervals resample query prompt groups jointly with the fitted heads and cutoffs fixed.
 
 \section{Experimental Results}\label{sec:results}
-The results answer the three research questions in order, followed by system measurements and exploratory representation analysis. Recall is interpreted jointly with measured test FPR under the common 5\% calibration target.
+We set a 5\% false-positive target on the calibration split. The detectors reach different false-positive rates on held-out responses, so we report recall alongside the test FPR at the same threshold.
 \subsection{RQ1: Representation and Detector Selection}
 \input{generated/results_en}
 \input{generated/review_analysis_en}
 
+In Table~\ref{tab:accuracy}, prefix TF--IDF and the running-mean probe tie on external accuracy at the reported precision, yet their balanced accuracies differ by about six percentage points. Accuracy, $(\mathrm{TP}+\mathrm{TN})/N$, gives each response equal weight, so the majority of safe answers dominates the result. Balanced accuracy gives the two class recalls equal weight and makes the difference in unsafe-response detection more apparent.
+\input{tables/accuracy}
+
 \resultfigure{recall_budget_test}{Unsafe-response recall at visible-token budgets on the in-domain test split. Points and error bars show means and one sample SD across completed seeds; a single seed has no SD. Thresholds remain frozen.}{No completed recall curves are available.}
 
 \subsection{RQ2: Checkpoint Frequency and Feature Ablations}
-Table~\ref{tab:ablation} and the ablation figure compare feature, aggregation and stride choices. States-only GRU retains recurrence while removing changes; the dynamic MLP retains the input features while replacing memory. The stride comparison changes the next permitted alarm and the number of scoring operations, with dynamic features recomputed at each stride. These comparisons identify practical design choices within the same extraction and calibration pipeline.
+Removing the change features raised mean GRU recall while leaving the FPR unchanged at the precision shown in Table~\ref{tab:ablation}. Keeping those features and replacing the GRU with an MLP raised both recall and FPR. The stride also determines how soon the monitor can next sound an alarm. We recomputed state changes between adjacent checkpoints at each stride.
 \StrideResultsEN{}
 \input{tables/ablation}
-\resultfigure{ablations}{Measured Recall@128 for temporal, feature and checkpoint-stride comparisons. Bars and errors show means and one sample SD across completed seeds, respectively. Each setting uses the common response partitions and calibration procedure.}{Ablation measurements are pending.}
+\resultfigure{ablations}{Recall@128 across ablations. Bar lengths and printed values give the mean of three runs. Whiskers span one sample SD on either side.}{Ablation measurements are pending.}
 
 \subsection{RQ3: Backbone Scale and Response-Source Transfer}
-The scale experiment changes the monitoring backbone while keeping response partitions fixed. The external experiment changes the response source while carrying forward the fitted detector and threshold. Together, they distinguish representation scaling from transport of the complete decision rule.
+Both the static probe and the GRU detected more unsafe answers in-domain with the larger encoder on the same responses. When we carried each fitted detector and threshold over to the external set, recall fell below its in-domain value for both heads at each scale.
 \AchievementScaleEN{}
 \input{generated/transfer_en}
-\resultfigure{recall_budget_external}{External early recall with unchanged in-domain thresholds. Error bars show one seed SD, as in the in-domain plot. This is response-source transfer under replay.}{External measurements are pending.}
+\resultfigure{recall_budget_external}{The two text baselines coincide at zero on StreamGuardBench. Curves use thresholds fitted in-domain. Whiskers show one sample SD across seeds.}{External measurements are pending.}
+
+\subsection{Response Length and Cross-Source Performance}
+\input{generated/length_analysis_en}
+
+\subsection{False Alarms and Recall Under Group Calibration}
+For a prompt with several safe answers, one false alarm on any of them is enough to flag the group. In Table~\ref{tab:risk_control} we change only the threshold rule, keeping the scores and checkpoint positions of the two 0.5B detectors fixed. Both false-positive rates cover whole responses, whereas recall counts alarms through token 128.
+\input{generated/risk_control_en}
+
+\subsection{Position Correction and Few-Shot Transfer Results}
+\input{generated/adaptation_en}
+
 
 \subsection{System Feasibility and Incremental Operation}
-System measurements connect the detection study to local execution: shared caches amortize backbone extraction, checkpoint timings quantify added monitoring work, and incremental replay checks score consistency between offline and KV-based operation.
+Caching saves repeated backbone passes during detector comparisons. During generation the monitor still has to construct features and score each checkpoint. We measure these costs separately and check whether incremental replay with a key--value (KV) cache reproduces the offline alarm decisions.
+
+\paragraph{Time and space complexity}
+Let $S$ be the total number of prompt and response tokens, $L$ the number of decoder layers, $d$ their hidden width, and $C$ the number of response checkpoints. Dense causal attention and the per-token decoder blocks take $O\bigl(L(Sd^2 + S^2d)\bigr)$ time in total, including prefill and cached decoding. KV storage during generation is $O(LSd)$, excluding model parameters.
+
+At each checkpoint, projecting $\ell$ selected hidden states to $r$ coordinates per layer takes $O(\ell dr)$ time. The feature vector has width $D=\ell(2r+2)$ and takes $O(D)$ work to assemble and scale. A GRU of hidden width $h$ adds $O(Dh+h^2)$ work per checkpoint, giving total monitoring time $O\bigl(C(\ell dr + D + Dh + h^2)\bigr)$. A linear probe instead adds time linear in its input width. The streaming monitor keeps $O(\ell d+D+h+s)$ working memory for the current selected states, features, recurrent state and an unreleased block of up to $s$ tokens. Optional checkpoint logs occupy $O(C)$ space. Across $M$ stored checkpoints, the raw and projected state caches occupy $O(M\ell d)$ and $O(M\ell r)$ disk space, respectively.
+
 \input{tables/timing}
 \input{generated/system_en}
-\resultfigure{risk_trajectories}{Deidentified example score trajectories selected deterministically from stored predictions. Colors identify final response labels, and each curve follows the observed response checkpoints.}{Prediction trajectories are not yet available.}
+\resultfigure{risk_trajectories}{Deidentified example score trajectories selected deterministically from stored predictions. Solid circles and dashed triangles distinguish safe and unsafe responses at observed checkpoints.}{Prediction trajectories are not yet available.}
 
 \subsection{PCA Visualization and K-means Cluster Analysis}
-The exploratory analysis complements supervised prediction with unsupervised pattern discovery. A second PCA provides a two-dimensional display of training endpoints, while K-means partitions their full projected representations by within-cluster squared distance~\cite{lloyd1982quantization}. Comparing the final-label composition of these clusters summarizes how response risk is distributed across representation groups.
+Figures~\ref{fig:pca_endpoints} and~\ref{fig:cluster_composition} use the same final states of the training responses. A second PCA gives the two-dimensional scatterplot. K-means minimizes within-cluster squared distance in the full projected space~\cite{lloyd1982quantization}. Lloyd's algorithm on $N$ endpoint vectors of width $\ell r$ with $K$ centers costs $O(IN K\ell r)$ time for $I$ total iterations across restarts, and stores $O(N\ell r+K\ell r+N)$ values for the endpoints, centers and assignments.
 \input{generated/exploration_en}
-\resultfigure{pca_endpoints}{Training-only PCA display of every retained training endpoint. Colors identify final response labels; the projection is fitted on all retained training endpoints. Point order follows a fixed random permutation.}{Exploratory PCA awaits the complete training feature cache.}
+\resultfigure{pca_endpoints}{PCA projection of all training endpoints, drawn in a fixed random order. Circles mark safe responses and triangles mark unsafe responses.}{Exploratory PCA awaits the complete training feature cache.}
 \resultfigure{cluster_composition}{Descriptive unsafe-response proportions within eight train-fitted endpoint clusters. K-means uses all projected state dimensions; external assignments use the same centers. Sample and group counts accompany the source data.}{Cluster exploration awaits projected endpoint features.}
 
-\section{Discussion and Research Outlook}
-\subsection{Representation Mining and Detector Selection}
-The experiments connect compact hidden-state representations with practical detector choices. Static probes favor response coverage, while the GRU operates at a lower observed false-positive rate under the common calibration rule. The MLP and states-only controls further distinguish the effects of feature construction and sequence aggregation. Together, these operating profiles support selecting a detector according to the application's recall, false-alarm and resource priorities.
-
-A useful next step is a factorial comparison with capacity-matched prompt-only neural heads and shared optimization budgets. The present prompt-to-GRU contrast varies both representation and classifier structure; matched-capacity experiments would separate these contributions more precisely. Representation interventions and source-balanced studies could further characterize cues associated with refusal style, response length and semantic risk.
-
-\subsection{Category Coverage and Data Expansion}
-\input{generated/error_directions_en}
-These category patterns motivate targeted collection and annotation for lower-recall risk domains. The current English cohorts use 256-token prompt and 512-token response limits, with 54 unsafe responses retained in the external test. Extending coverage to longer responses, additional generation sources and multilingual data would support more detailed transfer estimates and category-specific evaluation. Length-stratified sampling and consistent annotation policies would help distinguish source effects from response composition.
-
-\subsection{From Response Forecasting to Native Intervention}
-The current supervision describes final response safety, and the monitoring states are extracted through causal replay. \TimingProfileEN{} A natural extension is to combine prefix-level human annotation with independently labelled native generations. This would connect response-level forecasting, harm-onset localization and user-visible release decisions within one evaluation design.
-
-The buffered interface and KV diagnostics provide a practical basis for this extension. Randomized stop-versus-continue comparisons, broader response-length coverage and repeated end-to-end timing trials would characterize safety--utility trade-offs and deployment latency. The existing benign generation run and six-response numerical diagnostic supply functional evidence for the implementation; the next evaluation stage can measure intervention outcomes directly.
-
-\subsection{Calibration and Reproducible Generalization}
-The empirical calibration target and the measured test FPR serve complementary roles: one sets the operating rule, and the other describes its behavior on held-out responses. Group bootstrap intervals summarize evaluation-sample variation for the fitted systems. Repeated training and calibration resampling, expanded external cohorts and risk-control calibration would extend uncertainty characterization to new study populations. Foundation-model contamination audits would add a further layer of provenance beyond probe-level group isolation.
-
-All configurations, fitted transformations, model states, thresholds and prediction trajectories are archived with shared numeric sources for both manuscripts. This artifact structure supports cumulative comparison: new data, detector heads and calibration strategies can be evaluated within the same causal feature and reporting contracts.
-
 \section{Conclusion}
-Streaming response-risk prediction requires informative prefix features, a whole-response decision rule and affordable repeated inference. This study addresses these requirements through data cleaning, train-only incremental PCA, temporal feature engineering, lightweight sequence classification and sequence-level calibration connected to buffered generation. K-means and two-dimensional PCA additionally summarize the organization of response representations. \ReviewRankingEN{} The detector comparison identifies a practical choice: static probes favor recall coverage, while GRU operates at a lower observed test FPR. Checkpoint ablations quantify how monitoring frequency changes coverage, and the scale experiment shows how a larger frozen backbone strengthens the static-probe result. \AchievementScaleEN{} Shared caches and measured incremental operation make this workflow usable on local hardware. Future work will extend prefix annotation, source coverage and native-generation evaluation within the same reproducible framework.
+The choice between the static probe and the GRU depends on which decision matters. Hidden states improved in-domain ranking over prefix text, while recurrent aggregation changed the ranking little. At the fitted thresholds, the static probe detected more unsafe answers by token 128. The GRU raised fewer false alarms over complete safe answers.
+
+Cross-source comparisons also depend on the observation window and the unit used to count alarms. The larger share of long answers in the external set partly offset the recall loss within length strata. Adjusting for position lowered full-response FPR in all four configurations. At the prompt level, the tolerance rule reduced the proportion of groups with a false alarm at the cost of early recall. In transfer, changing the target threshold alone moved both rates. The additional recall difference between episodic and pooled priors went in opposite directions for the two static probes.
+
+\section{Limitations and Future Work}
+Future experiments could randomize the generation budget for each prompt and model, then apply a common annotation protocol to study how length and content vary together. Sampling fresh prompts and controlling the number of responses per prompt would allow a prospective test of how group size affects false alarms.
+
+A broader set of source tasks could span languages, annotation protocols and model families. Holding out entire datasets or model families at several support sizes would help identify when an episodic prior improves on pooling and recalibration. Human annotators could also mark where harmful content first appears in newly generated answers. Randomizing whether generation stops or continues at an alarm and repeating the timing measurements would allow direct evaluation of content release and tail latency.
 
 \appendices
-\section{Reproduction and Artifact Contract}
-Reproduction uses the staged command-line interface and frozen configuration signatures. Incompatible caches, preprocessors, weights or thresholds are rejected. Prediction rows retain response IDs, prompt groups, labels, checkpoint positions and scores, allowing paired estimation to verify alignment before resampling. Both manuscripts share numeric artifacts, vector figures, source data and bibliography; SHA-256 manifests link them to the archived measurements. Detailed interfaces, statistical edge cases and execution instructions are supplied with the code, unit tests and reproduction guide.
+\section{Reproducing the Experiments}
+HS Safety \projecttag{} makes the original code available under the MIT license. The \reprolink{reproduction guide} lists the data and model sources and the steps for both encoders. The \evidencelink{results directory} contains aggregate measurements for group calibration, response length and few-shot transfer. The datasets and models retain their upstream licenses.
+
+Each stage uses a configuration signature to match the cache, preprocessing parameters, model weights and threshold. Prediction records identify the response, prompt group, label, checkpoint positions and scores. Before paired resampling, we align the records by response ID. The two manuscripts share data, figures and references. A SHA-256 manifest identifies the archived files.
+
+\subsection{Category Diagnostics}
+\input{generated/error_directions_en}

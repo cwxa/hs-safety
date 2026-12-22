@@ -58,6 +58,8 @@ def test_response_metrics_do_not_backfill_later_alarms_into_earlier_budgets():
             row("safe", 0, [0.9, 0.1], [4, 9])]
     metrics = response_metrics(rows, threshold=0.5, budgets=[4, 8, 10])
     assert metrics["confusion"] == {"tp": 1, "fp": 1, "tn": 0, "fn": 1}
+    assert metrics["accuracy"] == pytest.approx(1 / 3)
+    assert metrics["balanced_accuracy"] == 0.25
     assert metrics["recall"] == 0.5
     assert metrics["sequence_fpr"] == 1.0
     assert metrics["recall_at_budget"] == {"4": 0.0, "8": 0.0, "10": 0.5}
@@ -87,6 +89,8 @@ def test_empty_and_one_class_evaluation_are_explicit():
     assert metrics["roc_auc"] is None
     assert metrics["recall"] is None
     assert metrics["sequence_fpr"] == 0
+    assert metrics["accuracy"] == 1
+    assert metrics["balanced_accuracy"] is None
 
 
 def test_paired_bootstrap_keeps_groups_and_seeds_aligned():
